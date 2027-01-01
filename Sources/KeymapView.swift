@@ -126,6 +126,21 @@ struct KeymapView:View {
             } label:{ Image(systemName:"ellipsis.circle") }.menuStyle(.borderlessButton).frame(width:33)
         }.padding(.horizontal,19).frame(height:64)
     }
+    private func gestureCell(_ slot:String, _ name:String, _ trigger:KeyTrigger, value:KeyAssignment?, active:Bool) -> some View {
+        let own = c.profile.binding(slot,trigger,app:c.editingApp) != nil
+        let title = value?.title ?? (own ? "不执行" : "—")
+        let normal:Color = value == nil ? .secondary : .primary
+        let color:Color = active && selected == trigger ? .yao : normal
+        let hint = value?.summary ?? "点击设置"
+        let help = "\(name) · \(trigger.rawValue) · \(hint)"
+        let label = "\(name) \(trigger.rawValue) \(value?.title ?? "未设置")"
+        return Button { select(slot,trigger,editor:true) } label:{
+            HStack(spacing:5) {
+                if own { Circle().fill(Color.yao).frame(width:5,height:5) }
+                Text(title).lineLimit(1).truncationMode(.tail).foregroundStyle(color)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading).contentShape(Rectangle())
+        }.help(help).accessibilityLabel(label)
+    }
     private func row(_ slot:String,_ name:String,_ key:ButtonCode?,height:CGFloat) -> some View {
         let active = c.learningSlot == slot
         let map = c.profile.mapping(slot:slot,key:key,app:c.editingApp)
@@ -144,16 +159,7 @@ struct KeymapView:View {
                 }
             } else {
                 ForEach(KeyTrigger.allCases) { trigger in
-                    let own = c.profile.binding(slot,trigger,app:c.editingApp) != nil
-                    let value = map[trigger]
-                    Button { select(slot,trigger,editor:true) } label:{
-                        HStack(spacing:5) {
-                            if own { Circle().fill(Color.yao).frame(width:5,height:5) }
-                            Text(value?.title ?? (own ? "不执行" : "—")).lineLimit(1).truncationMode(.tail)
-                                .foregroundStyle(active && selected == trigger ? Color.yao : value == nil ? .secondary : .primary)
-                        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading).contentShape(Rectangle())
-                    }.help(name+" · "+trigger.rawValue+" · "+(value?.summary ?? "点击设置"))
-                     .accessibilityLabel(name+" "+trigger.rawValue+" "+(value?.title ?? "未设置"))
+                    gestureCell(slot, name, trigger, value:map[trigger], active:active)
                 }
             }
         }.buttonStyle(.plain).padding(.horizontal,8).frame(height:height)
@@ -196,7 +202,9 @@ struct KeymapView:View {
         HStack {
             Image(systemName:selectedKey?.symbol ?? "keyboard").font(.title3).foregroundStyle(Color.yao).frame(width:24)
             VStack(alignment:.leading,spacing:3) {
-                Text(selectedName + " · " + selected.rawValue + "   " + (map[selected]?.title ?? "未设置")).fontWeight(.semibold)
+                let actionName = map[selected]?.title ?? "未设置"
+                let title = "\(selectedName) · \(selected.rawValue)   \(actionName)"
+                Text(title).fontWeight(.semibold)
                 Text(message).font(.callout).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer()

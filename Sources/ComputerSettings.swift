@@ -130,7 +130,10 @@ struct ComputerSettings:View {
             Divider()
             Text("如何使用").font(.headline)
             let example = mode.flexible ? "打开系统设置，找到蓝牙" : "点击右上角的搜索按钮"
-            Text("按一下" + c.labelForAction(.power) + "，20 秒内按住" + c.labelForAction(.mic) + "说「" + example + "」，然后松开。")
+            let power = c.labelForAction(.power)
+            let mic = c.labelForAction(.mic)
+            let instructions = "按一下\(power)，20 秒内按住\(mic)说「\(example)」，然后松开。"
+            Text(instructions)
             if mode == .local {
                 Text("单独按语音键仍然听写。普通听写不触发电脑操作。").foregroundStyle(.secondary)
             }
