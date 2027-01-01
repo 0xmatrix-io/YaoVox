@@ -141,8 +141,7 @@ extension Controller {
                 try origin.checkWindow()
                 guard self.liveMode && self.remote.exclusive else { throw LiveFocus.changed }
                 if WindowCommand.immediate(button.name) {
-                    try await origin.click(button)
-                    return "已点击「" + button.name + "」"
+                    return try await origin.click(button)
                 }
                 self.require(.button(origin,button),origin.name + "  ·  点击「" + button.name + "」")
                 return ""

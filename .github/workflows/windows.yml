@@ -1,0 +1,35 @@
+name: Windows portable
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['Windows/**', '.github/workflows/windows.yml', 'Extras/SenseVoice/*.txt']
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build, sign and test extracted ZIP
+        shell: pwsh
+        run: ./Windows/package.ps1 -AdHoc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-x64
+          path: Windows/publish/*.zip*
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ui-preview
+          path: Windows/preview-*.png
+          if-no-files-found: ignore
+          retention-days: 1

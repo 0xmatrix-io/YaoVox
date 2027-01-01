@@ -7,8 +7,16 @@ enum ComposerAction:Equatable {
         let s = String(raw.prefix { $0 != "(" && $0 != "（" }).normalized
         if ["暂停","暫停","停止","结束任务","結束任務","中断","中斷","终止","終止","打断","打斷","取消生成","取消任务","取消任務",
             "stop","pause","interrupt","abort","cancelgeneration","canceltask"].contains(where:s.hasPrefix) { return .interrupt }
+        if let open = raw.firstIndex(where: { $0 == "(" || $0 == "（" }) {
+            let hint = raw[open...].lowercased().filter { !$0.isWhitespace && !"+-()（）".contains($0) }
+            let returns = ["enter","return","回车","回車","↵","⏎"]
+            guard ["","ctrl","control","cmd","command","⌘","⌃"].contains(where:{ prefix in
+                returns.contains(where:{ hint == prefix + $0 })
+            }) else { return .other }
+        }
         if ["steer","steerturn","steerconversation","插话","插話","立即插话","立即插話","steernow","引导","引導","调整方向","調整方向"].contains(s) { return .followUp }
-        if ["send","sendmessage","sendprompt","sendbutton","sendmessagebutton","发送","送出","傳送","發送","发送消息","發送訊息","傳送訊息"].contains(s) { return .send }
+        if ["send","sendmessage","sendprompt","sendbutton","sendmessagebutton","chatsendbutton","sendpromptbutton","composersubmitbutton","composersendbutton","submitchatmessage","sendchatmessage",
+            "发送","送出","傳送","传送","發送","发送消息","发送信息","发送讯息","發送訊息","發送消息","傳送訊息","傳送消息","送出訊息","发送提问","发送提示词"].contains(s) { return .send }
         return .other
     }
     static func choose(_ actions:[Self]) -> Int? {
@@ -21,14 +29,25 @@ enum ComposerAction:Equatable {
 }
 
 extension Desktop {
-    private static func buttonKind(_ item:AXUIElement) -> ComposerAction {
-        let labels = [kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute,kAXIdentifierAttribute]
-            .compactMap { get(item,$0) as? String }.map(ComposerAction.classify)
+    static func buttonKind(_ item:AXUIElement) -> ComposerAction {
+        var names = [kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute]
+            .compactMap { get(item,$0) as? String }.filter { !$0.trimmed.isEmpty }
+        for child in (get(item,kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(4) {
+            let role = get(child,kAXRoleAttribute) as? String
+            if role == kAXStaticTextRole, let title = get(child,kAXValueAttribute) as? String { names.append(title) }
+            if role == kAXImageRole, let title = get(child,kAXDescriptionAttribute) as? String { names.append(title) }
+        }
+        let ids = [kAXIdentifierAttribute,"AXDOMIdentifier"].compactMap { get(item,$0) as? String }
+        let labels = (names + ids).map(ComposerAction.classify)
         if labels.contains(.interrupt) { return .interrupt }
+        if names.contains(where:{ name in
+            let label = name.normalized
+            return ["send","发送","傳送","發送","送出"].contains(where:label.hasPrefix) && ComposerAction.classify(name) == .other
+        }) { return .other }
         if labels.contains(.followUp) { return .followUp }
         return labels.contains(.send) ? .send : .other
     }
-    private static func bounds(_ item:AXUIElement) -> CGRect? {
+    static func composerBounds(_ item:AXUIElement) -> CGRect? {
         guard let p = get(item,kAXPositionAttribute),let s = get(item,kAXSizeAttribute),
               CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero, size = CGSize.zero
@@ -40,9 +59,9 @@ extension Desktop {
     static func composerControls(_ field:AXUIElement) -> [(AXUIElement,ComposerAction)] {
         var parent = field, seen:Set<AXUIElement> = [field]
         var found:[(AXUIElement,ComposerAction)] = []
-        let nearby = bounds(field)?.insetBy(dx:-140,dy:-108)
+        let nearby = composerBounds(field)?.insetBy(dx:-140,dy:-108)
         let deadline = ProcessInfo.processInfo.systemUptime + 0.45
-        outer: for _ in 0..<7 {
+        outer: for _ in 0..<9 {
             guard let container = element(parent,kAXParentAttribute),
                   let role = get(container,kAXRoleAttribute) as? String,
                   role != "AXApplication" else { break }
@@ -57,11 +76,11 @@ extension Desktop {
                 if role == "AXButton" || role == "AXMenuButton" {
                     let kind = buttonKind(node)
                     guard kind != .other && get(node,"AXHidden") as? Bool != true else { continue }
-                    if let nearby, let frame = bounds(node) {
+                    if let nearby, let frame = composerBounds(node) {
                         guard nearby.intersects(frame) else { continue }
                     } else if boundary { continue }
                     found.append((node,kind))
-                } else if node == container || ["AXGroup","AXToolbar","AXGenericElement","AXSection"].contains(role) {
+                } else if node == container || ["AXGroup","AXToolbar","AXGenericElement","AXSection","AXSplitGroup","AXForm","AXScrollArea"].contains(role) {
                     let children = get(node,kAXChildrenAttribute) as? [AXUIElement] ?? []
                     stack.append(contentsOf:children.suffix(48))
                 }
@@ -70,7 +89,15 @@ extension Desktop {
         }
         return found
     }
-    static func submitText(field:AXUIElement,app:NSRunningApplication,sendKey:SendKey,validate:() throws -> Void) throws -> String {
+    static func submitText(field:AXUIElement,app:NSRunningApplication,sendKey:SendKey,validate:() throws -> Void) async throws -> String {
+        let chat = try ComposerSubmission.capture(field:field,app:app)
+        let action = try triggerSubmit(field:field,app:app,sendKey:sendKey,chat:chat,validate:validate)
+        let result = try await chat.checkOutcome()
+        return action + " · " + result
+    }
+
+    private static func triggerSubmit(field:AXUIElement,app:NSRunningApplication,sendKey:SendKey,
+                                      chat:ComposerSubmission,validate:() throws -> Void) throws -> String {
         let found = composerControls(field)
         let kinds = found.map(\.1)
         if let i = ComposerAction.choose(kinds) {
@@ -79,10 +106,10 @@ extension Desktop {
             var pid:pid_t = 0
             guard foreground(app), AXUIElementGetPid(button,&pid) == .success, pid == app.processIdentifier,
                   get(button,kAXEnabledAttribute) as? Bool == true,
-                  get(button,"AXHidden") as? Bool != true, buttonKind(button) == kind,
-                  AXUIElementPerformAction(button,kAXPressAction as CFString) == .success
+                  get(button,"AXHidden") as? Bool != true, buttonKind(button) == kind
             else { throw Notice("发送按钮已变化，保留草稿") }
-            return kind == .followUp ? "已点插话" : "已点发送"
+            try chat.press(button,kind:kind,validate:validate)
+            return kind == .followUp ? "插话" : "发送按钮"
         }
         if !found.isEmpty {
             throw Notice(kinds.contains(.interrupt) ? "会话正在进行，已保留草稿" : "未找到明确的发送按钮，已保留草稿")
@@ -109,9 +136,10 @@ extension SendKey {
             .replacingOccurrences(of:"⏎",with:"enter").replacingOccurrences(of:"發送",with:"发送")
             .replacingOccurrences(of:"傳送",with:"发送").replacingOccurrences(of:"送出",with:"发送")
         var result = Set<Self>()
-        for clause in label.components(separatedBy:CharacterSet(charactersIn:",，。；;\n、")) {
+        for clause in label.components(separatedBy:CharacterSet(charactersIn:",，。；;\n、/／|｜")) {
             guard !["shift","alt","option","⇧","⌥","换行","換行","newline","new line","不要","取消"].contains(where:clause.contains) else { continue }
             let hint = clause.filter { !$0.isWhitespace && !"+-()（）:：".contains($0) }
+                .replacingOccurrences(of:"enter键",with:"enter").replacingOccurrences(of:"enter鍵",with:"enter")
             let words = ["发送","发送消息","send","sendmessage"]
             for (chord,kind) in [("⌘enter",Self.commandReturn),("⌃enter",.controlReturn),("enter",.enter)] {
                 if kind == .enter && (hint.contains("⌃") || hint.contains("⌘")) { continue }

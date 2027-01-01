@@ -281,7 +281,7 @@ extension Controller {
         require(.send(focus),source,sendHint:hint)
         return true
     }
-    private func submitComposer(_ saved:LiveFocus) throws -> String {
+    private func submitComposer(_ saved:LiveFocus) async throws -> String {
         guard liveMode, remote.exclusive, lastSource == "实体", let before = saved.caret,
               let current = LiveFocus.capture(), current.sameWindow(saved), let after = current.caret,
               CFEqual(before.field,after.field), canSubmit(current) else {
@@ -295,7 +295,7 @@ extension Controller {
             _ = prepareCenterSend(current,source:"内容已变，请核对")
             return ""
         case .send:
-            let result = try Desktop.submitText(field:after.field,app:current.app,sendKey:sendKey(for:current.app)) { _ = try current.checkCaret() }
+            let result = try await Desktop.submitText(field:after.field,app:current.app,sendKey:sendKey(for:current.app)) { _ = try current.checkCaret() }
             live.forgetEdit()
             return result
         }
@@ -490,8 +490,7 @@ extension Controller {
             performLive {
                 switch action {
                 case .button(let current,let button):
-                    try await current.click(button)
-                    return "已点击「" + button.name + "」"
+                    return try await current.click(button)
                 case .resume(let pending):
                     let edit = try await pending.complete()
                     self.live.remember(edit,dictation:pending.fullText)
@@ -499,7 +498,7 @@ extension Controller {
                     if self.prepareCenterSend(edit.after,source:"已补齐全文") { return "" }
                     return "已补齐全文，未发送"
                 case .send(let current):
-                    return try self.submitComposer(current)
+                    return try await self.submitComposer(current)
                 }
             }
         case .left,.right: switchWindow(key)

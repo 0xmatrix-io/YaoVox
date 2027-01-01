@@ -1,13 +1,25 @@
 <p align="center"><img src="docs/icon.png" alt="YaoVox" width="112"></p>
 <h1 align="center">YaoVox · 遥声</h1>
-<p align="center">用蓝牙遥控器在 Mac 上听写、切换窗口、选择选项。</p>
-<p align="center">A macOS push-to-talk controller for Bluetooth remotes.</p>
+<p align="center">用蓝牙遥控器在 Mac 和 Windows 上听写、切换窗口、确认发送。</p>
+<p align="center">A push-to-talk controller for Bluetooth remotes on macOS and Windows.</p>
 
 <p align="center"><img src="docs/remote.png" width="680" alt="小米遥控器的按键测试页"></p>
 
 拿起遥控器，按住话筒说话，松开写入当前输入框。切换窗口和普通听写无需绑定应用。需要独立草稿或专用快捷键时，再添加自己的桌面应用或交互式 CLI。
 
-## 从源码运行
+## Windows x64 预览版
+
+Windows 10 2004（19041）及以上的 x64 系统。在 [Releases](https://github.com/0xmatrix-io/YaoVox/releases) 下载 Windows ZIP，核对 SHA-256 后完整解压，双击 `YaoVox.exe`。已包含 .NET 桌面运行时。公开预览包使用临时自签证书，Windows 可能显示未知发布者。无需安装证书。
+
+1. **语音模型** 默认离线。在本机模型目录或程序的 `SenseVoice` 子目录识别 `model.int8.onnx` 和 `tokens.txt`。首次可一键下载并校验约 240 MB 的 SenseVoice Small，或选择自己信任的兼容文件。
+2. **听写** 在空白编辑器里按住 Ctrl + Alt + 空格，松开写入。默认用系统麦克风。切换应用、选区非空、受保护或无法验证的输入框会保留结果供复制。单次最多 120 秒，写入时合并换行。
+3. **遥控器** 蓝牙配对后刷新，选中接口，在测试模式下试按、绑定，再取消「仅测试按键」。独立的「连接小米话筒」尝试接入 RC001-MS 的 ATVV 语音。Windows 蓝牙实机兼容性待验证。Windows Raw Input 不独占设备，原键仍可能生效。回车和空格交给系统处理，建议用单独的媒体键绑定中键。
+4. **发送设置** 中键或 Ctrl + Alt + Enter 定位聊天输入框，核实听写后单独按一次确认发送。使用 Windows UI Automation 提供的按钮和提示，也可按进程名设置备用键。应用可能屏蔽辅助功能。清空草稿不代表对方收到。
+5. **可选豆包 2.5** 在本机设置 API Key 和未重复分配的云端时长，到期、额度不足或识别失败时尝试本地识别。不会同步 Mac 的密钥和余额。开启后向火山引擎传输音频，智能整理可改写内容。DPAPI 按 Windows 用户加密 Key。本地估算预留 10 分钟，无法保证账户不扣费。关闭云端可只用本机。
+
+Windows 首版聚焦按键、听写和确认发送。下文的电脑操作、Codex 集成、草稿管理和 macOS 权限说明适用于 Mac。Windows 构建需 .NET 10 SDK 和 PowerShell 7，在 Windows 运行 `pwsh -File Windows/package.ps1`，生成便携 ZIP 和校验文件，并启动解压后的自检。可选 `-AdHoc` 使用一次性自签名。详见 [Windows 使用说明](Windows/使用说明.txt)。
+
+## macOS 从源码运行
 
 适用 Apple 芯片、macOS 26 及以上。使用带 macOS 26 SDK 的 Xcode 26 工具链，先确认已安装 Git、Swift、Clang 和 iconutil。命令行会话另需 tmux。
 
@@ -56,6 +68,8 @@ YAO_SKY_STAGE="$PWD/.build/sky-stage" ./build.sh
 | 电源 | 进入一次电脑操作，20 秒内按住语音键说「点击右上角的搜索按钮」 |
 
 **发送方式** 优先选择输入框附近有明确标注的发送或插话按钮，再识别输入框提示和应用菜单中的 Enter、⌘ Enter 或 Ctrl Enter。不会通过轮流按键试探。遇到停止或暂停按钮而没有明确的插话入口时保留草稿。不同应用暴露的控件信息不同，发送动作不代表对方已收到。
+
+**聊天应用和网页** 请让聊天窗口保持在前台。兼容简体、繁体和英文按钮、部分网页控件标识及图标说明。微信还会核对聊天框标识和发送按钮所属区域。对于不支持辅助功能按下动作的发送按钮，控制器会核对按钮位置和输入框，再模拟一次鼠标点击。按钮被遮挡时不点击。发送操作后会检查原输入框是否持续为空，无法确认时提示检查聊天记录，不自动重试。输入框清空不代表消息已经送达。
 
 **更多 → 高级设置** 可添加、编辑和移除任意应用，给没有快捷键提示的聊天应用指定备用发送键。给目标起名后，可说「切到」加名称。交互式 CLI 使用独立 tmux 会话，支持可执行文件、逐行参数和工作目录。只选择可信程序，请勿将密钥填入启动参数。退出遥声会关闭由它开启的命令行会话。
 

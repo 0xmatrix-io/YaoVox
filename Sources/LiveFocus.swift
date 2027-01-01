@@ -343,13 +343,25 @@ extension LiveFocus {
         guard matches.count == 1 else { throw Notice("有多个同名按钮，请手动选择") }
         return found
     }
-    func click(_ saved:ButtonTarget) async throws {
+    func click(_ saved:ButtonTarget) async throws -> String {
         let check = try await findButton(saved.name)
         var pid:pid_t = 0
         guard CFEqual(check.element,saved.element), AXUIElementGetPid(check.element,&pid) == .success,
               pid == app.processIdentifier, Desktop.foreground(app) else { throw Self.changed }
+        if ComposerAction.classify(check.name) == .send {
+            guard let focus = Self.capture(), focus.sameWindow(self), let field = focus.caret?.field else {
+                throw Notice("请先聚焦聊天输入框，未发送")
+            }
+            let chat = try ComposerSubmission.capture(field:field,app:app)
+            let controls = Desktop.composerControls(field)
+            guard let i = ComposerAction.choose(controls.map(\.1)), controls[i].1 == .send,
+                  CFEqual(controls[i].0,check.element) else { throw Self.changed }
+            try chat.press(check.element,kind:.send) { _ = try focus.checkCaret() }
+            return try await chat.checkOutcome()
+        }
         guard AXUIElementPerformAction(check.element,kAXPressAction as CFString) == .success else {
             throw Notice("按钮无法通过辅助功能点击")
         }
+        return "已点击「" + check.name + "」"
     }
 }

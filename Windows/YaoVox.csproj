@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.10.0</Version>
+    <ApplicationIcon>YaoVox.ico</ApplicationIcon>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <DebugType>none</DebugType>
+    <SatelliteResourceLanguages>zh-Hans;zh-Hant;en</SatelliteResourceLanguages>
+    <NuGetAuditMode>all</NuGetAuditMode>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
+    <!-- Only use the managed assembly, without the meta-package's other platform runtimes. -->
+    <PackageDownload Include="org.k2fsa.sherpa.onnx" Version="[2.0.4]" />
+    <Reference Include="sherpa-onnx" HintPath="$(NuGetPackageRoot)/org.k2fsa.sherpa.onnx/2.0.4/lib/net10.0/sherpa-onnx.dll" />
+    <PackageReference Include="org.k2fsa.sherpa.onnx.runtime.win-x64" Version="2.0.4" />
+    <None Include="../LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Licenses/*.txt;使用说明.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Extras/SenseVoice/*.txt" Exclude="../Extras/SenseVoice/SenseVoiceSmall-Model.txt" Link="Licenses/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

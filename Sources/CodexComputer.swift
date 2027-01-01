@@ -399,7 +399,7 @@ import Darwin
 
     private func connect() async throws {
         try start()
-        _ = try await request("initialize",["clientInfo":["name":"yaovox","title":"YaoVox","version":"0.9.8"],
+        _ = try await request("initialize",["clientInfo":["name":"yaovox","title":"YaoVox","version":"0.10.0"],
                                              "capabilities":["experimentalApi":true]])
         try write(["method":"initialized"])
         let auth = try await request("account/read",["refreshToken":false])

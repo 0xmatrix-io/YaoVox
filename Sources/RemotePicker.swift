@@ -124,8 +124,7 @@ extension Controller {
                 select(index); showTarget()
             case .control(let focus,let button):
                 performLive {
-                    try await focus.click(button)
-                    return "已点击「" + button.name + "」"
+                    return try await focus.click(button)
                 }
             }
         case .home: live.dismissPicker(); bringForward()

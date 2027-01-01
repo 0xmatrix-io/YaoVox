@@ -100,7 +100,7 @@ import ApplicationServices
         }
         let latest = try inspect(saved.app)
         guard same(latest,saved), latest.text == saved.text, !latest.text.trimmed.isEmpty else { throw Notice("对话或文字已变，未按回车") }
-        return try submitText(field:latest.element,app:saved.app,sendKey:sendKey) {
+        return try await submitText(field:latest.element,app:saved.app,sendKey:sendKey) {
             let current = try inspect(saved.app)
             guard same(current,saved),current.text == saved.text else { throw LiveFocus.changed }
         }

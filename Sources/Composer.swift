@@ -12,7 +12,7 @@ extension LiveFocus {
                 "passcode","verification code","验证码","otp code"].contains(where:label.contains) else { return nil }
         let chat = ["发消息","發送訊息","发送消息","輸入訊息","输入消息","發訊息","说点什么","提问","提問","对话","對話","聊天",
                     "与 codex","與 codex","協作","协作","给助手","回复","回覆","message","ask ","chat","composer",
-                    "描述任务","描述任務","输入信息","輸入信息","prompt","reply","tell ","follow-up","follow up","what would you like"].contains(where:label.contains)
+                    "描述任务","描述任務","输入信息","輸入信息","prompt","message-input","chat_input_field","写消息","撰写消息","傳送訊息","输入你的问题","輸入問題","reply","tell ","follow-up","follow up","what would you like"].contains(where:label.contains)
         return (chat ? 10 : 0) + (role == "AXTextArea" ? 2 : 1)
     }
 
@@ -30,7 +30,7 @@ extension LiveFocus {
               Desktop.get(e,kAXEnabledAttribute) as? Bool != false,
               Desktop.get(e,"AXEditable") as? Bool != false,
               Desktop.get(e,"AXHidden") as? Bool != true else { return nil }
-        let details = [kAXTitleAttribute,kAXDescriptionAttribute,kAXIdentifierAttribute,kAXPlaceholderValueAttribute,kAXHelpAttribute]
+        let details = [kAXTitleAttribute,kAXDescriptionAttribute,kAXIdentifierAttribute,"AXDOMIdentifier",kAXPlaceholderValueAttribute,kAXHelpAttribute]
             .compactMap { Desktop.get(e,$0) as? String }.joined(separator:" ")
         return Self.inputRank(role:role,subrole:Desktop.get(e,kAXSubroleAttribute) as? String ?? "",
                               details:details,appID:app.bundleIdentifier ?? "")
@@ -62,6 +62,10 @@ extension LiveFocus {
         }
         guard !fields.isEmpty else { throw Notice("没有找到对话框，请点一下要输入的位置") }
         guard let best = Self.bestInput(fields.map(\.score)) else { throw Notice("有多个输入框，请点一下要用的那个") }
+        if fields[best].score == 1, Desktop.composerControls(fields[best].field).isEmpty,
+           Desktop.detectedKeys(field:fields[best].field,app:app).isEmpty {
+            throw Notice("没有明确的聊天输入框，请手动定位")
+        }
         return fields[best].field
     }
 

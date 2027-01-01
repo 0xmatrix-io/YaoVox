@@ -705,6 +705,35 @@ import Foundation
         precondition(CenterSubmission.decide(initial:"原话",current:"修改了") == .review)
         precondition(CenterSubmission.decide(initial:"原话",current:"") == .empty)
         print("PASS: center sends verified dictation or manual entry, changed and empty drafts rejected")
+        typealias WX = ComposerSubmission
+        for label in ["傳送","发送信息","傳送訊息","Send message (Ctrl + Return)","chat-send-button","composer-submit-button","Send prompt","发送 (↵)"] {
+            precondition(ComposerAction.classify(label) == .send)
+        }
+        for label in ["Send (later)","发送（定时）","Send files","Send feedback","Submit","Send (Shift+Enter)"] {
+            precondition(ComposerAction.classify(label) == .other)
+        }
+        precondition(SendKey.hints("按 Enter 键发送 / Shift + Enter 换行") == [.enter])
+        precondition(SendKey.hints("按 Ctrl+Return 鍵傳送 ｜ Shift + Return 換行") == [.controlReturn])
+        for name in ["傳送貼圖(⌥⌘E)","傳送收藏","傳送檔案","傳送語音","发送文件"] {
+            precondition(ComposerAction.classify(name) == .other)
+        }
+        precondition(WX.observe(original:"草稿",value:nil,count:nil) == .unknown)
+        precondition(WX.observe(original:"草稿",value:"",count:2) == .unknown)
+        precondition(WX.observe(original:"草稿",value:"草稿",count:2) == .unchanged)
+        precondition(WX.observe(original:"草稿",value:"草稿\n",count:3) == .changed)
+        precondition(WX.observe(original:"草稿",value:"",count:0) == .empty)
+        var signals:[WX.Observation] = [.unchanged,.empty,.unknown,.empty,.empty]
+        let checked = try await WX.waitForClear { signals.removeFirst() }
+        precondition(checked.contains("输入框已清空") && !checked.contains("已发送") && signals.isEmpty)
+        do {
+            _ = try await WX.waitForClear { .unchanged }
+            preconditionFailure("Should refuse a false success")
+        } catch let n as Notice { precondition(n.message.contains("草稿还在")) }
+        do {
+            _ = try await WX.waitForClear { .changed }
+            preconditionFailure("Must not use the next draft or another chat as proof")
+        } catch let n as Notice { precondition(n.message.contains("无法核实")) }
+        print("PASS: WeChat send labels, stable empty composer, unchanged and changed drafts, missing reads")
         for label in ["暂停","暫停生成","停止任务","停止回應","Stop generating","Interrupt turn","Pause"] {
             precondition(!LiveFocus.safeButton(label) && ComposerAction.classify(label) == .interrupt)
         }

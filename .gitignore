@@ -17,3 +17,7 @@ dist/
 *.json
 Extras/OfflineWriter/
 Extras/Whisper/
+Windows/bin/
+Windows/obj/
+Windows/publish/
+Windows/preview-*.png
