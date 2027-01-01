@@ -289,10 +289,13 @@ struct AddTarget:View {
                 Button("浏览") { choose() }
             }
             if kind == .application {
-                Picker("未识别发送方式时",selection:$sendKey) {
-                    ForEach(SendKey.allCases,id:\.self) { key in Text(key.rawValue).tag(key) }
+                let codex = Bundle(path:path)?.bundleIdentifier == ComposerSubmission.codex
+                Picker(codex ? "发送快捷键" : "未识别发送方式时",selection:$sendKey) {
+                    ForEach(SendKey.allCases,id:\.self) { key in
+                        Text(codex && key == .automatic ? "默认（回车 Enter）" : key.rawValue).tag(key)
+                    }
                 }
-                Text("优先识别发送按钮和快捷键。未识别到时才用备用键，遇到停止按钮不会按回车。")
+                Text(codex ? "确认草稿后只按一次快捷键，不点击发送按钮。" : "优先识别发送按钮和快捷键。未识别到时才用备用键，遇到停止按钮不会按回车。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if kind == .cli {

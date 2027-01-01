@@ -47,7 +47,49 @@ import Foundation
         print("PASS: window key routing, stable order, reverse, same app, open, close, wrap, preserve drafts")
     }
 
+    @MainActor static func testDelayedFocus() {
+        let session = LiveSession()
+        let app = NSRunningApplication.current
+        let window = AXUIElementCreateApplication(getpid())
+        let other = AXUIElementCreateSystemWide()
+        let empty = LiveFocus(app:app,window:window,caret:nil,field:nil)
+        let pending = LiveFocus(app:app,window:window,caret:nil,field:window)
+        let ready = LiveFocus(app:app,window:window,caret:.init(field:window,text:"",offset:0),field:window)
+        session.origin = app.processIdentifier
+        session.observeFocus(nil)
+        session.observeFocus(empty)
+        session.observeFocus(pending)
+        session.observeFocus(nil)
+        session.observeFocus(empty)
+        precondition(!session.switched && session.capture?.field == window)
+        session.observeFocus(ready)
+        precondition(session.capture?.caret != nil)
+        session.capture = pending
+        session.observeFocus(LiveFocus(app:app,window:window,caret:nil,field:other))
+        session.observeFocus(ready)
+        precondition(session.switched && session.capture?.caret == nil)
+        session.switched = false
+        session.observeFocus(LiveFocus(app:app,window:other,caret:nil,field:nil))
+        precondition(session.switched)
+        session.switched = false
+        session.origin = app.processIdentifier &+ 1
+        session.observeFocus(ready)
+        precondition(session.switched)
+        print("PASS: transient AX misses, delayed caret, switched field, window and app")
+    }
+
     @MainActor static func testSpeechEditing() throws {
+        testDelayedFocus()
+        func placeholder(_ text:String,_ offset:Int,_ web:Bool = true) -> String? {
+            LiveFocus.missingSuffix(original:"\n",offset:0,words:"你好",current:text,caret:offset,webEditor:web)
+        }
+        precondition(placeholder("你好",2) == "" && placeholder("你好\n",2) == "")
+        precondition(placeholder("你好",2,false) == nil && placeholder("你好",1) == nil)
+        precondition(placeholder("你",1) == nil && placeholder("你坏",2) == nil)
+        precondition(LiveFocus.missingSuffix(original:"",offset:0,words:"你好",current:"你好\n",caret:2,webEditor:true) == "")
+        precondition(LiveFocus.missingSuffix(original:"",offset:0,words:"你好",current:"你\n",caret:1,webEditor:true) == nil)
+        precondition(LiveFocus.missingSuffix(original:"\n",offset:0,words:"你 好",current:"你\u{a0}好",caret:3,webEditor:true) == "")
+        precondition(LiveFocus.missingSuffix(original:"草稿\n",offset:0,words:"你好",current:"你好",caret:2,webEditor:true) == nil)
         let short = "嗯，然后然后，语音输入有点卡座，先不要改。"
         precondition(SpokenText.format(short).contains("有点卡住"))
         let long = "语音课的演示是关于角色配音的，播放速度有点卡座了，另外，长距的话，可以先检查朗读停顿然后再看一遍字幕，最后请保留 Demo 3.14 和 12 张图，以便对照"
@@ -707,6 +749,15 @@ import Foundation
         precondition(CenterSubmission.decide(initial:"原话",current:"") == .empty)
         print("PASS: center sends verified dictation or manual entry, changed and empty drafts rejected")
         typealias WX = ComposerSubmission
+        precondition(WX.preferredKey(appID:"com.openai.codex",configured:.automatic) == .enter)
+        precondition(WX.preferredKey(appID:"com.openai.codex",configured:.controlReturn) == .controlReturn)
+        precondition(WX.preferredKey(appID:"com.openai.codex",configured:.commandReturn) == .commandReturn)
+        precondition(WX.preferredKey(appID:WX.bundle,configured:.automatic) == nil)
+        precondition(WX.preferredKey(appID:"com.example.codex",configured:.enter) == nil)
+        precondition(WX.observe(original:"草稿",value:"\n",count:1,codexEditor:true) == .empty)
+        precondition(WX.observe(original:"草稿",value:"\n",count:1) == .changed)
+        precondition(WX.observe(original:"草稿",value:"草稿\n",count:3,codexEditor:true) == .changed)
+        print("PASS: Codex defaults to Return, per-app shortcuts and web empty line handling")
         for label in ["傳送","发送信息","傳送訊息","Send message (Ctrl + Return)","chat-send-button","composer-submit-button","Send prompt","发送 (↵)"] {
             precondition(ComposerAction.classify(label) == .send)
         }

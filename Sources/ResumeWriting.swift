@@ -22,8 +22,16 @@ extension LiveFocus {
     }
     /// A nil result means that the document is unrelated or was edited.
     /// A zero-length remainder means that the entire dictation is present.
-    static func missingSuffix(original:String,offset:Int,words:String,current:String,caret:Int) -> String? {
+    static func missingSuffix(original:String,offset:Int,words:String,current:String,caret:Int,webEditor:Bool = false) -> String? {
         let old = original.utf16, new = current.utf16
+        // A contenteditable <p><br></p> can add/drop one placeholder LF.
+        // Only allow a complete, normalized match in an initially blank editor.
+        // Never infer a missing suffix from the placeholder exception.
+        if webEditor, offset == 0, original.isEmpty || original == "\n", !words.isEmpty,
+           (caret == new.count || (caret == new.count - 1 && current.hasSuffix("\n"))) {
+            let inserted = String(decoding:new.prefix(caret),as:UTF16.self)
+            if missingSuffix(original:"",offset:0,words:words,current:inserted,caret:caret) == "" { return "" }
+        }
         guard !words.isEmpty, (0...old.count).contains(offset), caret >= offset,
               caret <= new.count, new.count - caret == old.count - offset,
               new.prefix(offset).elementsEqual(old.prefix(offset)),
@@ -47,7 +55,9 @@ extension LiveFocus {
         guard let before = caret, let after = current.caret, sameWindow(current),
               CFEqual(before.field,after.field) else { return nil }
         return Self.missingSuffix(original:before.text,offset:before.offset,words:words,
-                                  current:after.text,caret:after.offset)
+                                  current:after.text,caret:after.offset,
+                                  webEditor:app.bundleIdentifier == ComposerSubmission.codex ||
+                                    (before.text == "\n" && isWebEditor(before.field)))
     }
     func stableRemainder(_ words:String) async throws -> Remainder {
         try checkWindow()

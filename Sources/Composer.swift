@@ -36,7 +36,7 @@ extension LiveFocus {
                               details:details,appID:app.bundleIdentifier ?? "")
     }
 
-    private func findInput() async throws -> AXUIElement {
+    private func findInput() async throws -> AXUIElement? {
         var stack = [window]
         var seen = Set<AXUIElement>()
         var fields:[(field:AXUIElement,score:Int)] = []
@@ -60,7 +60,7 @@ extension LiveFocus {
             // Process the bottom of a conversation first, before scrolling history.
             stack.append(contentsOf:children.suffix(1200))
         }
-        guard !fields.isEmpty else { throw Notice("没有找到对话框，请点一下要输入的位置") }
+        guard !fields.isEmpty else { return nil }
         guard let best = Self.bestInput(fields.map(\.score)) else { throw Notice("有多个输入框，请点一下要用的那个") }
         if fields[best].score == 1, Desktop.composerControls(fields[best].field).isEmpty,
            Desktop.detectedKeys(field:fields[best].field,app:app).isEmpty {
@@ -74,15 +74,35 @@ extension LiveFocus {
         return rank(e,role:role) != nil
     }
 
+    // A blank Codex composer can have no send button or shortcut hint yet.
+    var isCodexComposer:Bool {
+        guard app.bundleIdentifier == ComposerSubmission.codex, let field = caret?.field,
+              let role = Desktop.get(field,kAXRoleAttribute) as? String, let score = rank(field,role:role) else { return false }
+        let classes = Desktop.get(field,"AXDOMClassList") as? [String] ?? []
+        return score >= 10 || (role == "AXTextArea" && classes.contains("ProseMirror"))
+    }
+
     func focusInput() async throws -> LiveFocus {
         try checkWindow()
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root,0.16)
-        let before = Desktop.element(root,kAXFocusedUIElementAttribute)
-        if let field = Self.focusedField(root),
-           rank(field,role:Desktop.get(field,kAXRoleAttribute) as? String ?? "") != nil,
-           let current = Self.capture(), sameWindow(current), current.caret?.field == field { return current }
-        let target = try await findInput()
+        // On cold start Electron may publish the window before the web
+        // controls. Retry discovery only, never the focus action.
+        var before = Desktop.element(root,kAXFocusedUIElementAttribute)
+        var target:AXUIElement?
+        var delays = LiveSession.focusDelays.makeIterator()
+        let web = Desktop.get(root,"AXManualAccessibility") != nil
+        repeat {
+            if let field = Self.focusedField(root),
+               rank(field,role:Desktop.get(field,kAXRoleAttribute) as? String ?? "") != nil,
+               let current = Self.capture(), sameWindow(current), current.caret?.field == field { return current }
+            target = try await findInput()
+            guard target == nil, web, before == nil, let delay = delays.next() else { break }
+            try await Task.sleep(for:.milliseconds(delay))
+            try checkWindow()
+            before = Desktop.element(root,kAXFocusedUIElementAttribute)
+        } while true
+        guard let target else { throw Notice("没有找到对话框，请点一下要输入的位置") }
         try checkWindow()
         guard before == Desktop.element(root,kAXFocusedUIElementAttribute),
               rank(target,role:Desktop.get(target,kAXRoleAttribute) as? String ?? "") != nil else { throw Self.changed }
@@ -101,8 +121,9 @@ extension LiveFocus {
 
 extension Controller {
     func focusConversation() {
-        guard remote.exclusive, lastSource == "实体", let focus = LiveFocus.capture(readText:false) else {
-            endLive("请先切到需要输入的窗口",error:true); return
+        guard remote.exclusive, lastSource == "实体" else { return }
+        guard let focus = LiveFocus.capture(readText:false) else {
+            endLive(LiveFocus.windowHint(),error:true); return
         }
         status = "正在定位对话框"
         performLive {

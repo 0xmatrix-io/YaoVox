@@ -11,6 +11,22 @@ import ApplicationServices
     var name:String { app.localizedName ?? "当前应用" }
     static let changed = Notice("窗口、光标或文字已变，已停止操作")
     static let unavailable = Notice("请点中可编辑的输入框，识别文字已留在遥控器里")
+    static func windowHint() -> String {
+        guard AXIsProcessTrusted() else { return "请在系统设置的辅助功能中允许遥声" }
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != getpid(), app.activationPolicy == .regular else {
+            return "请先切到需要输入的窗口"
+        }
+        let name = app.localizedName ?? "当前应用"
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root,0.18)
+        var value:CFTypeRef?
+        switch AXUIElementCopyAttributeValue(root,kAXFocusedWindowAttribute as CFString,&value) {
+        case .apiDisabled: return "无法访问\(name)的辅助功能，请尝试重新打开\(name)"
+        case .cannotComplete: return "\(name)暂未响应，请稍后重试"
+        default: return "未读到\(name)的当前窗口，请切回要输入的窗口"
+        }
+    }
     struct Caret {
         let field:AXUIElement
         let text:String
@@ -28,14 +44,7 @@ import ApplicationServices
         guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               !app.isTerminated, app.activationPolicy == .regular else { return nil }
-        let root = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(root,0.18)
-        // Electron exposes its web controls on request from assistive software.
-        var manual:DarwinBoolean = false
-        if AXUIElementIsAttributeSettable(root,"AXManualAccessibility" as CFString,&manual) == .success,
-           manual.boolValue, (Desktop.get(root,"AXManualAccessibility") as? Bool) != true {
-            AXUIElementSetAttributeValue(root,"AXManualAccessibility" as CFString,kCFBooleanTrue)
-        }
+        let root = Desktop.accessibleRoot(for:app,timeout:0.18)
         guard let window = Desktop.element(root,kAXFocusedWindowAttribute) else { return nil }
         let field = readText ? focusedField(root) : nil
         return LiveFocus(app:app,window:window,caret:field.flatMap { readCaret($0,app) },field:field)
@@ -109,7 +118,7 @@ import ApplicationServices
         guard let selection = AXValueCreate(.cfRange,&range) else { return false }
         return AXUIElementSetAttributeValue(field,kAXSelectedTextRangeAttribute as CFString,selection) == .success
     }
-    private func isWebEditor(_ field:AXUIElement) -> Bool {
+    func isWebEditor(_ field:AXUIElement) -> Bool {
         var node = field
         for _ in 0..<12 {
             guard let parent = Desktop.element(node,kAXParentAttribute) else { break }
@@ -160,7 +169,7 @@ import ApplicationServices
             if let field = view.field, !CFEqual(c.field,field) { throw Self.changed }
             guard let after = view.caret else { previous = nil; continue }
             if let last = previous, last.same(after) {
-                if Self.matchesInsertion(before:c.text,offset:c.offset,words:words,after:after.text,caret:after.offset) {
+                if remaining(words,at:view) == "" {
                     return view
                 }
                 // Some native replacements leave the selection at the old insertion
@@ -205,7 +214,7 @@ import ApplicationServices
         _ = try Self.inserted(words,at:c.offset,in:c.text)
         // The Codex composer can be exposed as a native text area with no
         // AXWebArea ancestor. Its input route must not depend on the agent list.
-        if app.bundleIdentifier == "com.openai.codex" || assistant || isWebEditor(c.field) {
+        if app.bundleIdentifier == ComposerSubmission.codex || assistant || isWebEditor(c.field) {
             if !direct, let result = try await pasteOnce(words) { return result }
             // The clipboard might contain sensitive data. Use literal Unicode without
             // any Return key, even when the formatter produced paragraph breaks.
@@ -266,7 +275,7 @@ import ApplicationServices
         guard Date().timeIntervalSince(edit.time) < 90, let old = edit.before.caret else { throw changed }
         let focus = edit.after
         let current = try focus.checkCaret()
-        let length = current.text.utf16.count - old.text.utf16.count
+        let length = current.offset - old.offset
         var writable:DarwinBoolean = false
         guard length > 0,
               AXUIElementIsAttributeSettable(current.field,kAXSelectedTextAttribute as CFString,&writable) == .success, writable.boolValue,
@@ -351,6 +360,10 @@ extension LiveFocus {
         if ComposerAction.classify(check.name) == .send {
             guard let focus = Self.capture(), focus.sameWindow(self), let field = focus.caret?.field else {
                 throw Notice("请先聚焦聊天输入框，未发送")
+            }
+            if app.bundleIdentifier == ComposerSubmission.codex {
+                guard focus.isComposer else { throw Self.unavailable }
+                return try await Desktop.submitText(field:field,app:app,sendKey:.automatic) { _ = try focus.checkCaret() }
             }
             let chat = try ComposerSubmission.capture(field:field,app:app)
             let controls = Desktop.composerControls(field)

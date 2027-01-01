@@ -2,6 +2,26 @@ import AppKit
 import ApplicationServices
 
 @MainActor enum Desktop {
+    // Querying the application role lets Chromium expose basic web controls
+    // immediately. Repeated AXManualAccessibility writes restart Electron's
+    // two-second timer, so never issue one per caret poll.
+    private static var manualRequests:[pid_t:TimeInterval] = [:]
+    static func accessibleRoot(for app:NSRunningApplication,timeout:Float) -> AXUIElement {
+        let pid = app.processIdentifier
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root,timeout)
+        guard get(root,kAXRoleAttribute) as? String == kAXApplicationRole else { return root }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = manualRequests[pid], now - last < 5 { return root }
+        var writable:DarwinBoolean = false
+        if AXUIElementIsAttributeSettable(root,"AXManualAccessibility" as CFString,&writable) == .success,
+           writable.boolValue, get(root,"AXManualAccessibility") as? Bool != true,
+           AXUIElementSetAttributeValue(root,"AXManualAccessibility" as CFString,kCFBooleanTrue) == .success {
+            manualRequests = manualRequests.filter { now - $0.value < 5 }
+            manualRequests[pid] = now
+        }
+        return root
+    }
     struct Field {
         let element: AXUIElement
         let window: AXUIElement

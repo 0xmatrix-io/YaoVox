@@ -143,6 +143,19 @@ struct NavigationConsent {
     var focusRetry:Task<Void,Never>?
     var origin:pid_t?
     var switched = false
+    // Wait through Electron's delayed accessibility activation. Once an
+    // editor is identified, never substitute another one for this recording.
+    static let focusDelays = [60,100,170,270,350,450,450,320,360]
+    func observeFocus(_ candidate:LiveFocus?) {
+        guard !switched, !computerRecording, capture?.caret == nil, let candidate else { return }
+        guard candidate.app.processIdentifier == origin,
+              capture?.sameWindow(candidate) != false else { switched = true; return }
+        if let field = capture?.field {
+            guard let next = candidate.field else { return }
+            guard CFEqual(field,next) else { switched = true; return }
+        }
+        capture = candidate
+    }
     var lastEdit:LiveFocus.Edit?
     private var lastDictation = ""
     func precedingDictation() -> String {
@@ -176,7 +189,7 @@ struct NavigationConsent {
         expireTask?.cancel(); confirm = nil; expires = .distantPast
     }
     func stop() {
-        focusRetry?.cancel()
+        focusRetry?.cancel(); focusRetry = nil
         disarmComputer(); computerRecording = false; resetCodex()
         navigationConsent = NavigationConsent()
         windows.reset()
@@ -209,6 +222,7 @@ extension Controller {
         frontName = idx.map { destinations[$0].name } ?? app.localizedName ?? "当前应用"
     }
     func beginLive() {
+        live.focusRetry?.cancel(); live.focusRetry = nil
         live.cancelPrompt()
         updateForeground()
         live.forgetClear()
@@ -226,22 +240,29 @@ extension Controller {
         }
         live.hud.show(frontName.isEmpty ? "正在听，请说话" : frontName + "  ·  正在听",icon:"mic.fill",seconds:VoiceSession.maxSeconds+1)
         live.capture = LiveFocus.capture()
-        live.focusRetry?.cancel()
         if live.capture?.caret == nil, let pid = live.origin, pid != ProcessInfo.processInfo.processIdentifier {
             live.focusRetry = Task { [weak self] in
-                for _ in 0..<3 {
-                    do { try await Task.sleep(for:.milliseconds(110)) } catch { return }
-                    guard let self, self.liveMode, !self.recording.isEmpty, self.live.origin == pid, !self.live.switched,
-                          let candidate = LiveFocus.capture(), candidate.app.processIdentifier == pid else { return }
-                    if let first = self.live.capture, !first.sameWindow(candidate) { self.live.switched = true; return }
-                    if let field = self.live.capture?.field, field != candidate.field { self.live.switched = true; return }
-                    self.live.capture = candidate
-                    if candidate.caret != nil { self.startLiveStreamIfNeeded(); return }
+                for delay in LiveSession.focusDelays {
+                    do { try await Task.sleep(for:.milliseconds(delay)) } catch { return }
+                    guard !Task.isCancelled, let self, self.live.origin == pid else { return }
+                    self.refreshDictationFocus()
+                    if self.live.switched || self.live.capture?.caret != nil { break }
                 }
+                self?.live.focusRetry = nil
             }
         }
     }
+    func refreshDictationFocus() {
+        guard liveMode, !recording.isEmpty, !live.computerRecording, !live.switched,
+              live.capture?.caret == nil, let pid = live.origin else { return }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            live.switched = true; return
+        }
+        live.observeFocus(LiveFocus.capture())
+        if live.capture?.caret != nil { startLiveStreamIfNeeded() }
+    }
     func endLive(_ result:String, error:Bool = false) {
+        live.focusRetry?.cancel(); live.focusRetry = nil
         live.discardPreparation()
         live.computerRecording = false
         live.origin = nil; live.capture = nil
@@ -269,7 +290,7 @@ extension Controller {
     }
     func canSubmit(_ focus:LiveFocus) -> Bool {
         guard let id = focus.app.bundleIdentifier, focus.isComposer, let field = focus.caret?.field else { return false }
-        if basicTargets.contains(where:{ destinations[$0].appID == id }) { return true }
+        if focus.isCodexComposer || basicTargets.contains(where:{ destinations[$0].appID == id }) { return true }
         let buttons = Desktop.composerControls(field).map(\.1)
         if !buttons.isEmpty { return ComposerAction.choose(buttons) != nil }
         return Desktop.detectedKeys(field:field,app:focus.app).count == 1
@@ -311,7 +332,7 @@ extension Controller {
         }
     }
     func receiveLive(_ words:String,action:MacAction,interruption:VoiceSession.End? = nil) {
-        live.focusRetry?.cancel()
+        live.focusRetry?.cancel(); live.focusRetry = nil
         liveResult = words
         originalSpeech = ""
         if case .type(let text) = action {
@@ -365,8 +386,11 @@ extension Controller {
             performLive { try await LiveFocus.undo(edit); return "已撤销刚才的听写" }
         case .type(let text):
             recentSpeech = text; liveResult = text
-            guard let current, current.caret != nil else {
-                endLive(current?.editing == true ? "请取消选区或换一个可编辑的输入框，文字已保留" : "未找到可写的光标，按中键定位输入框。文字已保留",error:true); return
+            guard let current else { endLive(LiveFocus.windowHint() + "，文字已保留",error:true); return }
+            guard current.caret != nil else {
+                let locate = confirmKeyName == "未分配" ? "请点一下输入框" : "按\(confirmKeyName)定位输入框"
+                let hint = current.editing ? "请取消选区或换一个可编辑的输入框" : "\(current.name)未检测到光标，\(locate)"
+                endLive(hint + "，文字已保留",error:true); return
             }
             live.forgetEdit()
             performLive {

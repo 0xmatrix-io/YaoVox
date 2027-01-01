@@ -771,6 +771,12 @@ import UniformTypeIdentifiers
         let local = recording == "Mac"
         systemVoiceSlot = nil
         let endedAt = ProcessInfo.processInfo.systemUptime
+        // A short utterance can finish between polls. Resolve the original
+        // window once more before selecting the recognizer, never after release.
+        if let retry = live.focusRetry {
+            retry.cancel(); live.focusRetry = nil
+            if keep, local || (!audio.isEmpty && remote.lastEnd != .disconnected) { refreshDictationFocus() }
+        }
         let cloud = cloudStream
         cloudStream = nil
         let array = local ? mic.end() : audio

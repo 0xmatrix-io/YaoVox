@@ -100,6 +100,9 @@ extension Desktop {
                                       chat:ComposerSubmission,validate:() throws -> Void) throws -> String {
         let found = composerControls(field)
         let kinds = found.map(\.1)
+        if let key = ComposerSubmission.preferredKey(appID:app.bundleIdentifier,configured:sendKey) {
+            return try chat.pressKey(key,controls:kinds,validate:validate)
+        }
         if let i = ComposerAction.choose(kinds) {
             let (button,kind) = found[i]
             try validate()

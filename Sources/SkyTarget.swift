@@ -40,14 +40,7 @@ import ApplicationServices
     }
 
     private static func root(for app:NSRunningApplication) -> AXUIElement {
-        let root = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(root,0.20)
-        var settable:DarwinBoolean = false
-        if AXUIElementIsAttributeSettable(root,"AXManualAccessibility" as CFString,&settable) == .success,
-           settable.boolValue, Desktop.get(root,"AXManualAccessibility") as? Bool != true {
-            AXUIElementSetAttributeValue(root,"AXManualAccessibility" as CFString,kCFBooleanTrue)
-        }
-        return root
+        Desktop.accessibleRoot(for:app,timeout:0.20)
     }
     private static func selectWindow(_ app:NSRunningApplication,root:AXUIElement) throws -> Self {
         let windows = SkyWindow.windows(root).filter { SkyWindow.isUsable($0,pid:app.processIdentifier) }

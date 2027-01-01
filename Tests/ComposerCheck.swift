@@ -12,6 +12,7 @@ import AppKit
         withExtendedLifetime(controller) { app.run() }
     }
     var clears = true
+    var receivedKeys:[UInt16] = []
     @objc func record(_ sender:NSButton) {
         tapped.append(sender.title)
         if clears { input.stringValue = "" }
@@ -78,6 +79,36 @@ import AppKit
                 catch let n as Notice where n.message.contains("保留草稿") {}
                 guard tapped.count == 4 else { throw Notice("Disabled pressed") }
                 print("PASS: unchanged draft, no retry and disabled control refused")
+                // Observe what actually reaches the fixture. NSTextField's
+                // target action also depends on the field editor ending.
+                let monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { event in
+                    self.receivedKeys.append(event.keyCode)
+                    if self.clears, event.keyCode == 36 { self.input.stringValue = "" }
+                    return nil
+                }
+                defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+                buttons[0].isEnabled = true
+                buttons[0].title = "发送"
+                window.makeFirstResponder(input)
+                let chat = try ComposerSubmission.capture(field:field,app:app)
+                @MainActor func pressReturn(_ controls:[ComposerAction]) throws {
+                    let key = ComposerSubmission.preferredKey(appID:"com.openai.codex",configured:.automatic)!
+                    _ = try chat.pressKey(key,controls:controls) {
+                        guard app.processIdentifier == getpid(), Desktop.foreground(app) else { throw LiveFocus.changed }
+                    }
+                }
+                do { try pressReturn([.interrupt]); throw Notice("Sent while stopped") }
+                catch let n as Notice where n.message.contains("保留草稿") {}
+                try pressReturn([.send])
+                do { _ = try await chat.checkOutcome(); throw Notice("Return no-op accepted") }
+                catch let n as Notice where n.message.contains("草稿还在") {}
+                guard receivedKeys == [36], tapped.count == 4 else { throw Notice("Unexpected key or mouse action: \(receivedKeys)") }
+                window.makeFirstResponder(input)
+                clears = true
+                try pressReturn([])
+                _ = try await chat.checkOutcome()
+                guard receivedKeys == [36,36], tapped.count == 4 else { throw Notice("Return did not clear the fixture") }
+                print("PASS: confirmed Return with or without send button, no click, retry or stop action")
                 exit(0)
             } catch { print(error.localizedDescription,tapped); exit(1) }
         }

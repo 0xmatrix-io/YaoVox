@@ -6,6 +6,7 @@ import ApplicationServices
 /// how to act *before* sending, and never issue another action after a press.
 @MainActor struct ComposerSubmission {
     static let bundle = "com.tencent.xinWeChat"
+    static let codex = "com.openai.codex"
     let app:NSRunningApplication
     let window:AXUIElement
     let field:AXUIElement
@@ -34,6 +35,28 @@ import ApplicationServices
         return Desktop.foreground(app) && Desktop.element(root,kAXFocusedWindowAttribute) == window &&
             Desktop.element(field,kAXParentAttribute) == parent &&
             (app.bundleIdentifier != Self.bundle || Desktop.get(field,kAXIdentifierAttribute) as? String == "chat_input_field")
+    }
+
+    // Codex may expose a menu button or a stop control in the Send position.
+    // A confirmed draft uses one keyboard action and never falls back to a click.
+    static func preferredKey(appID:String?,configured:SendKey) -> SendKey? {
+        guard appID == codex else { return nil }
+        return configured == .automatic ? .enter : configured
+    }
+
+    func pressKey(_ key:SendKey,controls:[ComposerAction],validate:() throws -> Void) throws -> String {
+        guard key != .automatic else { throw Notice("未指定发送键，保留草稿") }
+        if controls.contains(.interrupt), !controls.contains(.followUp) {
+            throw Notice("会话正在进行，已保留草稿")
+        }
+        try Task.checkCancellation()
+        try validate()
+        guard sameComposer(), LiveFocus.focusedField(AXUIElementCreateApplication(app.processIdentifier)) == field,
+              Desktop.get(field,kAXValueAttribute) as? String == original,
+              CGEventSource.flagsState(.combinedSessionState).intersection([.maskCommand,.maskControl,.maskAlternate,.maskShift]).isEmpty
+        else { throw Notice("输入框已变化或有组合键按住，未发送") }
+        try Desktop.sendKey(36,flags:key.flags,app:app)
+        return "已按" + key.rawValue
     }
 
     static func containsHit(_ button:AXUIElement,at point:CGPoint,pid:pid_t) -> Bool {
@@ -110,7 +133,8 @@ import ApplicationServices
     }
 
     enum Observation:Equatable { case empty, unchanged, changed, unknown }
-    static func observe(original:String,value:String?,count:Int?) -> Observation {
+    static func observe(original:String,value:String?,count:Int?,codexEditor:Bool = false) -> Observation {
+        if codexEditor, value == "\n", count == nil || count == 0 || count == 1 { return .empty }
         guard let value, count == nil || (count == 0) == value.isEmpty else { return .unknown }
         if value.isEmpty { return .empty }
         return value == original ? .unchanged : .changed
@@ -132,7 +156,7 @@ import ApplicationServices
             guard sameComposer() else { return .changed }
             let value = Desktop.get(field,kAXValueAttribute) as? String
             let count = Desktop.get(field,kAXNumberOfCharactersAttribute) as? Int
-            return Self.observe(original:original,value:value,count:count)
+            return Self.observe(original:original,value:value,count:count,codexEditor:app.bundleIdentifier == Self.codex)
         }
     }
 }
