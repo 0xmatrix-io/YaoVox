@@ -306,7 +306,7 @@ internal sealed class Window : Form
         if (armed!=null && (armed.Window!=Keyboard.GetForegroundWindow() || Environment.TickCount64-armedAt>90000)) armed=null;
         if (recording==null) return;
         long age=Environment.TickCount64-began;
-        if (hot && !Keyboard.Down(32) || recording.Full || age>=Recording.Limit*1000) { _=Finish();return; }
+        if ((hot && !Keyboard.Down(32)) || recording.Full || age>=Recording.Limit*1000) { _=Finish();return; }
         if (externalAudio && Environment.TickCount64-lastPacket>4000) {
             Cancel();Status("遥控器音频中断，已停止，未写入");return;
         }

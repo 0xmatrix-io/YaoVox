@@ -12,7 +12,11 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         if (args.SequenceEqual(["--self-test"])) {
             try { Verify();return 0; }
-            catch(Exception e) { Console.Error.WriteLine(e);return 1; }
+            catch(Exception e) {
+                if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true") File.WriteAllText("selftest.log",e.ToString());
+                Console.Error.WriteLine(e);
+                return 1;
+            }
         }
         using var single=new Mutex(true,@"Local\YaoVox.Desktop",out var created);
         if (!created) {MessageBox.Show("遥声正在运行，请双击托盘图标。","YaoVox");return 0;}
@@ -24,6 +28,42 @@ internal static class Program
             return 1;
         }
     }
+    // Only target a synthetic, local WinForms window on the CI desktop.
+    static void VerifyButtons()
+    {
+        using var host=new Form { Text="Local composer fixture", ClientSize=new Size(460,160) };
+        var input=new TextBox { Text="Local draft",AccessibleName="Chat message",Width=400,Left=16,Top=24 };
+        var send=new Button { Text="Send message",Width=140,Left=16,Top=75 };
+        var stop=new Button { Text="Stop generating",Width=140,Left=180,Top=75 };
+        host.Controls.AddRange([input,send,stop]);
+        int taps=0;
+        send.Click+=(_,_)=>{taps++;input.Clear();};
+        host.Show();
+        input.Focus();
+        var handle=input.Handle;
+        void Run(bool blocked) {
+            Application.DoEvents();
+            var job=Task.Run(()=>{
+                var field=System.Windows.Automation.AutomationElement.FromHandle(handle);
+                if (field.Current.ProcessId!=Environment.ProcessId) throw new InvalidOperationException("fixture");
+                var controls=Composer.Buttons(field);
+                int i=Policy.Pick(controls.Select(x=>x.Kind).ToArray());
+                if (blocked) {
+                    if (controls.Count!=2 || i!=-1) throw new InvalidOperationException("stop guard");
+                    return;
+                }
+                if (i<0 || controls[i].Button.Current.ProcessId!=Environment.ProcessId) throw new InvalidOperationException("send");
+                ((System.Windows.Automation.InvokePattern)controls[i].Button.GetCurrentPattern(System.Windows.Automation.InvokePattern.Pattern)).Invoke();
+            });
+            while (!job.IsCompleted) { Application.DoEvents(); Thread.Sleep(10); }
+            job.GetAwaiter().GetResult();
+            Application.DoEvents();
+        }
+        Run(true);
+        stop.Hide();
+        Run(false);
+        if (taps!=1 || input.TextLength!=0) throw new InvalidOperationException("submit count");
+    }
     static void Verify()
     {
         void Check(bool result,string name) { if (!result) throw new Exception(name); }
@@ -32,14 +72,19 @@ internal static class Program
         Check(form.Controls.Count>=4 && form.Icon!=null,"UI");
         if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true") {
             var tabs=form.Controls.OfType<TabControl>().Single();
-            form.CreateControl();
+            form.Show();
+            Application.DoEvents();
             foreach(TabPage tab in tabs.TabPages) {
                 tabs.SelectedTab=tab;
                 form.PerformLayout();
+                Application.DoEvents();
+                Check(tab.Visible && tab.Controls[0].Visible && tab.Controls[0].Controls.Count>0,"visible controls");
                 using var bitmap=new Bitmap(form.Width,form.Height);
                 form.DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));
                 bitmap.Save($"preview-{tabs.SelectedIndex}.png",System.Drawing.Imaging.ImageFormat.Png);
             }
+            form.Close();
+            VerifyButtons();
         }
         Check(Remote.List()!=null,"device enumeration");
         foreach(string dll in new[]{"onnxruntime.dll","sherpa-onnx-c-api.dll"}) {

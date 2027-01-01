@@ -171,7 +171,7 @@ internal static class Composer
         if (!string.IsNullOrWhiteSpace(title)) return byName;
         return byHelp!=ActionKind.Other ? byHelp : byId;
     }
-    static List<(UI Button,ActionKind Kind)> Buttons(UI field)
+    internal static List<(UI Button,ActionKind Kind)> Buttons(UI field)
     {
         var bounds=field.Current.BoundingRectangle;
         if (bounds.IsEmpty) throw new InvalidOperationException();
