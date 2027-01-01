@@ -15,13 +15,33 @@ import UniformTypeIdentifiers
     func applyLearning() {
         guard configuring, let learning, !learning.matches.isEmpty else { return }
         setup.current = learning.applied(to:profile)
-        self.learning = nil
+        self.learning = nil; editingApp = nil
         saveSetup()
     }
-    @Published var learningSlot = ButtonCode.up.slot
+    @Published var learningSlot = ButtonCode.center.slot
     @Published var pickedKey = ""
     @Published var observedExtras = [String:String]()
     var systemVoiceSlot:String?
+    var keyEpoch = 0
+    let gestures = KeyGestureRouter()
+    let trialGestures = KeyGestureRouter()
+    @Published var lastTrial:KeyTrigger = .tap
+    @Published var trialSerial = 0
+    @Published var trialMode = false
+    @Published var editingApp:String?
+    var repeater:Task<Void,Never>?
+    var repeatSlot:String?
+    var layerID:String? {
+        guard liveMode, let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+              profile.layers?.apps[bundle] != nil else { return nil }
+        return bundle
+    }
+    func resetGestures() {
+        keyEpoch &+= 1
+        gestures.reset(); trialGestures.reset()
+        activeBindings.removeAll()
+        repeater?.cancel(); repeater = nil; repeatSlot = nil
+    }
     private var activeBindings = [String:KeyAssignment]()
     let persistent:Bool
     var profile:RemoteProfile { setup.current }
@@ -29,13 +49,15 @@ import UniformTypeIdentifiers
     func configure(devices:Bool = false,speech:Bool = false,computer:Bool = false) {
         guard !locked else { return }
         disarmCloud()
-        live.stop(); resetStage(); pickedKey = ""; activeBindings.removeAll()
-        learningSlot = ButtonCode.up.slot
+        live.stop(); resetStage(); pickedKey = ""; resetGestures()
+        editingApp = layerID; trialMode = false; lastTrial = .tap
+        learningSlot = ButtonCode.center.slot
         learning = nil; settingsTab = computer ? 3 : speech ? 2 : devices ? 1 : 0
         configuring = true
     }
     func useDevice(_ device:RemoteDevice) {
         guard configuring, recording.isEmpty, !busy, setup.selected != device else { return }
+        resetGestures(); editingApp = nil; trialMode = false
         remote.disable()
         live.stop(); resetStage(); resetTest()
         resetComparison()
@@ -43,7 +65,7 @@ import UniformTypeIdentifiers
         setup.selected = device
         firstConnection = false
         saveSetup()
-        learningSlot = ButtonCode.up.slot
+        learningSlot = ButtonCode.center.slot
         remote.target = device
         if persistent { remote.enable() }
     }
@@ -210,11 +232,13 @@ import UniformTypeIdentifiers
     }
     var nativeMic:Bool { setup.selected.isMi && profile.nativeVoice }
     var usesSystemMic:Bool { !nativeMic || profile.bindings.contains(where: { $0.key != ButtonCode.mic.slot && $0.value == .action(.mic) }) }
-    func assignment(_ key:ButtonCode) -> KeyAssignment { profile.assignment(key) }
+    func assignment(_ key:ButtonCode) -> KeyAssignment {
+        profile.mapping(slot:key.slot,key:key,app:configuring ? editingApp : layerID).tap
+    }
     func labelForAction(_ code:ButtonCode) -> String {
         if assignment(code) == .action(code) { return code.label }
         if let key = ButtonCode.physical.first(where:{assignment($0) == .action(code)}) { return key.label }
-        if let slot = profile.bindings.first(where:{$0.value == .action(code)})?.key { return profile.extras[slot] ?? slot }
+        if let slot = profile.extras.keys.first(where:{profile.mapping(slot:$0,key:nil,app:layerID).tap == .action(code)}) { return profile.extras[slot] ?? slot }
         return "未分配"
     }
     var confirmKeyName:String {
@@ -260,6 +284,15 @@ import UniformTypeIdentifiers
                 learningSlot = slot; pickedKey = name
                 learning?.take(slot:slot,label:name,extra:key == nil)
             }
+            if learning == nil && trialMode {
+                if down {
+                    let sample = KeyMap(tap:.disabled,double:key == .mic ? nil : .disabled,hold:key == .mic ? nil : .disabled)
+                    trialGestures.down(slot,map:sample,context:editingApp ?? "") { [weak self] trigger,_ in
+                        guard let self,self.configuring,self.trialMode else { return }
+                        self.learningSlot = slot; self.lastTrial = trigger; self.trialSerial += 1
+                    }
+                } else { trialGestures.up(slot) }
+            }
             return
         }
         let preview = key ?? profile.bindings[slot]?.code
@@ -273,6 +306,8 @@ import UniformTypeIdentifiers
             }
         }
         if !down {
+            if repeatSlot == slot { repeater?.cancel(); repeatSlot = nil }
+            gestures.up(slot)
             if systemVoiceSlot == slot { systemVoice(slot,down:false) }
             if let code = activeBindings.removeValue(forKey:slot)?.code {
                 live.pointer.release(code)
@@ -288,10 +323,27 @@ import UniformTypeIdentifiers
         latestSlot = slot; testedSlots[slot,default:0] += 1
         if let key { mark(key) } else { received += 1 }
         let navigating = live.pointer.active || live.picker != nil || live.navigation != nil
-        var act = profile.assignment(slot:slot,physical:key)
-        // Honor learned navigation buttons, including buttons from consumer HID pages.
-        if navigating, case .shortcut = act, let key, key != .mic { act = .action(key) }
+        let app = layerID
+        let map = profile.mapping(slot:slot,key:key,app:app)
+        var act = map.tap
+        // Navigation and authorization use press/release immediately, never a deferred gesture.
+        if navigating, let key,key != .mic,act.code == nil { act = .action(key) }
         activeBindings[slot] = act
+        if liveMode,!map.immediate,!navigating,!locked,!live.codexActive,!live.computerArmed {
+            let owner = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let focus = LiveFocus.capture(readText:false)
+            let device = setup.selected.id
+            gestures.down(slot,map:map,context:"\(device)/\(owner ?? -1)") { [weak self] trigger,value in
+                guard let self,self.liveMode,!self.locked,self.remote.exclusive,self.setup.selected.id == device,
+                      self.layerID == app,NSWorkspace.shared.frontmostApplication?.processIdentifier == owner,
+                      !self.live.codexActive,!self.live.computerArmed,!self.live.pointer.active,
+                      self.live.picker == nil,self.live.navigation == nil else { return }
+                if let focus, (try? focus.checkWindow()) == nil { return }
+                self.activity = trigger.rawValue + " · " + value.title
+                self.dispatchBinding(value,slot:slot,preview:preview,name:name,navigating:false)
+            }
+            return
+        }
         if act == .action(.center), remote.exclusive, live.codexActive, live.codexWaiting {
             live.navigationConsent.begin(slot)
         }
@@ -305,8 +357,20 @@ import UniformTypeIdentifiers
             else { status = act == .disabled ? "识别到额外按键，可在按键设置中分配" : "已收到" + name + "，试按不执行操作" }
             return
         }
+        dispatchBinding(act,slot:slot,preview:preview,name:name,navigating:navigating)
+    }
+    private func dispatchBinding(_ act:KeyAssignment,slot:String,preview:ButtonCode?,name:String,navigating:Bool) {
         defer { lastButton = preview }
         switch act {
+        case .sequence(let steps):
+            guard liveMode,remote.exclusive,!locked,!navigating,!live.codexActive else { return }
+            runKeySteps(steps)
+        case .repeatArrow(let code):
+            guard liveMode,remote.exclusive,!locked,!navigating,!live.codexActive,code == .up || code == .down else { return }
+            startRepeat(code,slot:slot)
+        case .sound(let action):
+            guard !testOnly,remote.exclusive,!locked,!navigating,!live.codexActive else { return }
+            do { try action.perform(); status = action.rawValue } catch { status = error.localizedDescription }
         case .disabled: status = name + "未分配操作"
         case .action(let code): press(code)
         case .shortcut(let shortcut):
@@ -348,7 +412,7 @@ import UniformTypeIdentifiers
         if testOnly && (mode == 1 || mode == 2) && remote.listening && !remote.exclusive {
             status = "请先连接并接管遥控器按键"; return
         }
-        live.stop(); resetStage()
+        resetGestures(); live.stop(); resetStage()
         disarmCloud()
         resetComparison()
         if mode == 2, !basicTargets.contains(selected), let first = basicTargets.first { selected = first }
@@ -514,7 +578,7 @@ import UniformTypeIdentifiers
         }
         remote.onLoss = { [weak self] in
             guard let self else { return }
-            self.activeBindings.removeAll()
+            self.resetGestures()
             self.live.navigationConsent = NavigationConsent()
             if self.live.codexActive { self.cancelRecognition() }
             if self.systemVoiceSlot != nil { self.finish(false) }

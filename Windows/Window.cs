@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace YaoVox;
 
-internal sealed class Window : Form
+internal sealed partial class Window : Form
 {
     [DllImport("user32")] static extern bool RegisterHotKey(nint h,int id,uint modifiers,uint vk);
     [DllImport("user32")] static extern bool UnregisterHotKey(nint h,int id);
@@ -41,7 +41,7 @@ internal sealed class Window : Form
         StartPosition=FormStartPosition.CenterScreen;
         var headline=Label("遥声  /  YaoVox",18,true);
         headline.Location=new Point(25,18);
-        var version=Label("WINDOWS     0.10.0     •     预览版",9);
+        var version=Label("WINDOWS     0.11.0     •     预览版",9);
         version.Location=new Point(440,31);
         var tabs=new TabControl{Location=new Point(24,78),Size=new Size(644,469),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Bottom,Padding=new Point(20,7)};
         status.Location=new Point(24,561);
@@ -54,7 +54,7 @@ internal sealed class Window : Form
         var keys=Page(tabs,"遥控器");
         var speech=Page(tabs,"语音模型");
         var send=Page(tabs,"发送设置");
-        main.Controls.Add(Label("把光标放到输入框，按住说话，松开写入。",13,true));
+        main.Controls.Add(Row(Label("把光标放到输入框，按住说话，松开写入。",13,true),Btn("键位方案…",()=>{if(devices.SelectedItem is Remote.Device) OpenPlans(); else {tabs.SelectedTab=keys.Parent as TabPage;Status("请先选择遥控器接口");}})));
         main.Controls.Add(Line(shortcuts));
         main.Controls.Add(Line(engine));
         main.Controls.Add(Row(Label("本次听写",11,true),Btn("复制",()=>{if (result.TextLength>0) { Clipboard.SetText(result.Text); Status("已复制听写文字"); }}),Btn("清空",()=>result.Clear())));
@@ -63,7 +63,7 @@ internal sealed class Window : Form
 
         keys.Controls.Add(Label("蓝牙按键",12,true));
         keys.Controls.Add(Row(devices,Btn("刷新",RefreshDevices),Btn("蓝牙设置",()=>Process.Start(new ProcessStartInfo("ms-settings:bluetooth"){UseShellExecute=true}))));
-        keys.Controls.Add(Row(test,toggle));
+        keys.Controls.Add(Row(test,toggle,Btn("键位方案…",OpenPlans)));
         keys.Controls.Add(Line(signal,"选择接口后按键，在这里看信号。"));
         actions.Items.AddRange(Policy.Actions);
         actions.SelectedIndex=0;
@@ -215,6 +215,8 @@ internal sealed class Window : Form
     void SetBinding(Command? action) {
         if (!test.Checked || lastCode==null) {Status("请先在测试模式按一次目标键");return;}
         if (Policy.NativeSubmit(lastCode)) {Status("系统回车或空格无法独占，请改用独立媒体键");return;}
+        if (devices.SelectedItem is not Remote.Device device) return;
+        prefs.Plans.Get(device.Id,"")?.Remove(KeyPlans.Slot(lastCode,Gesture.Tap));
         if(action!=null) prefs.Bindings[Binding(lastCode)]=action.Value;
         else prefs.Bindings.Remove(Binding(lastCode));
         Save();Signal(lastCode,true);
@@ -225,7 +227,8 @@ internal sealed class Window : Form
         if(connecting || busy || recording!=null) return;
         if(atvv!=null){DisconnectVoice();return;}
         connecting=true;link.Enabled=false;voice.Text="正在连接…";
-        atvv=new Atvv(Dispatch,()=>!test.Checked && Start(true), data=>{
+        atvv=new Atvv(Dispatch,()=>!test.Checked &&
+            (devices.SelectedItem is not Remote.Device d || !d.Xiaomi || PlanDialog.Resolve(prefs,d.Id,"","c:207").Tap.Command==Command.Talk) && Start(true), data=>{
             if(externalAudio && recording!=null) {lastPacket=Environment.TickCount64;recording.Append(data);}
         },()=>{if(externalAudio) _=Finish();},DisconnectVoice);
         try {
@@ -272,37 +275,14 @@ internal sealed class Window : Form
         if (m.Msg==0xfe && m.WParam==2 && remote?.Removed(m.LParam)==true) {
             Cancel();remote.Select(null);armed=null;Dispatch(()=>Status("遥控器已断开，请刷新设备"));
         }
-        if (m.Msg==0x312 && !closing) {
+        if (m.Msg==0x312 && !closing && planDialog==null) {
             if (m.WParam==1 && recording==null) hot=Start(false);
             if (m.WParam==2) _=Center();
         }
         base.WndProc(ref m);
     }
-    void Signal(string code,bool pressed) {
-        var cmd=prefs.Bindings.GetValueOrDefault(Binding(code),Policy.Default(code));
-        if (!Enum.IsDefined(cmd) || Policy.NativeSubmit(code)) cmd=Command.Native;
-        signal.Text=$"{code}   ·   {Policy.Actions[(int)cmd]}   ·   {(pressed?"按下":"松开")}";
-        if(pressed){lastCode=code;actions.SelectedIndex=(int)cmd;}
-        if(test.Checked || busy) return;
-        if(cmd==Command.Talk) {
-            if (hot || atvv!=null || connecting) return;
-            if (prefs.Toggle) {
-                if(pressed) {if(recording==null)Start(false);else _=Finish();}
-            } else if(pressed) down=Start(false);
-            else if(down) {down=false;_=Finish();}
-            return;
-        }
-        if(!pressed || recording!=null) return;
-        if(cmd==Command.Center) { _=Center();return; }
-        if(cmd is Command.Native or Command.Ignore) return;
-        armed=null;
-        ushort[] keys=cmd switch{
-            Command.Previous=>[18,16,9],Command.Next=>[18,9],Command.Up=>[38],Command.Down=>[40],
-            Command.Tab=>[9],Command.Escape=>[27],_=>[]
-        };
-        try {if(keys.Length>0)Keyboard.Chord(Keyboard.GetForegroundWindow(),keys);}catch{Status("请保持目标应用在前台");}
-    }
     void Tick() {
+        if (pendingWindow!=0 && pendingWindow!=Keyboard.GetForegroundWindow()) ClearGestures();
         if (armed!=null && (armed.Window!=Keyboard.GetForegroundWindow() || Environment.TickCount64-armedAt>90000)) armed=null;
         if (recording==null) return;
         long age=Environment.TickCount64-began;
@@ -313,12 +293,14 @@ internal sealed class Window : Form
         Status($"正在听 · {(externalAudio?"小米话筒":"系统麦克风")} · {age/1000.0:F1} 秒");
     }
     void Cancel() {
+        ClearGestures();planDialog?.ResetPreview();operation++;
         if(externalAudio) atvv?.CloseMic();
         externalAudio=hot=down=false;
         recording?.Dispose();recording=null;target=null;
     }
     bool Start(bool native) {
-        if(recording!=null || busy || loading || closing) return false;
+        if(recording!=null || busy || loading || closing || planDialog!=null) return false;
+        ClearGestures();
         armed=null;
         var window=Keyboard.GetForegroundWindow();
         target=Task.Run(()=>CaptureDraft(window));
@@ -361,7 +343,8 @@ internal sealed class Window : Form
         return false;
     }
     async Task Center() {
-        if(busy || recording!=null) return;
+        if(busy || recording!=null || planDialog!=null) return;
+        ClearGestures();
         var hwnd=Keyboard.GetForegroundWindow();
         if(!Keyboard.External(hwnd)) return;
         busy=true;

@@ -21,7 +21,9 @@ struct Shortcut:Codable,Equatable {
         (38,"J"),(40,"K"),(37,"L"),(46,"M"),(45,"N"),(31,"O"),(35,"P"),(12,"Q"),(15,"R"),
         (1,"S"),(17,"T"),(32,"U"),(9,"V"),(13,"W"),(7,"X"),(16,"Y"),(6,"Z"),
         (29,"0"),(18,"1"),(19,"2"),(20,"3"),(21,"4"),(23,"5"),(22,"6"),(26,"7"),(28,"8"),(25,"9"),
-        (122,"F1"),(120,"F2"),(99,"F3"),(118,"F4"),(96,"F5"),(97,"F6"),(98,"F7"),(100,"F8"),(101,"F9"),(109,"F10"),(103,"F11"),(111,"F12")
+        (122,"F1"),(120,"F2"),(99,"F3"),(118,"F4"),(96,"F5"),(97,"F6"),(98,"F7"),(100,"F8"),(101,"F9"),(109,"F10"),(103,"F11"),(111,"F12"),
+        (105,"F13"),(107,"F14"),(113,"F15"),(106,"F16"),(64,"F17"),(79,"F18"),(80,"F19"),(90,"F20"),
+        (41,";"),(39,"'"),(42,"反斜杠")
     ]
     var title:String {
         let mods = (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "") + (command ? "⌘" : "")
@@ -48,7 +50,7 @@ struct Shortcut:Codable,Equatable {
 }
 
 enum KeyAssignment:Equatable,Codable {
-    case action(ButtonCode), shortcut(Shortcut), disabled
+    case action(ButtonCode), shortcut(Shortcut), disabled, sequence([KeyStep]), repeatArrow(ButtonCode), sound(SoundKey)
     var title:String {
         switch self {
         case .action(.center): "聚焦 / 确认 / 发送"
@@ -57,12 +59,16 @@ enum KeyAssignment:Equatable,Codable {
         case .action(let key): key.liveEffect
         case .shortcut(let shortcut): shortcut.title
         case .disabled: "不执行"
+        case .sequence(let steps): steps.count == 1 ? (steps.first?.title ?? "未设置") : "组合 · \(steps.count) 步"
+        case .repeatArrow(let key): key == .up ? "连续向上" : "连续向下"
+        case .sound(let operation): operation.rawValue
         }
     }
     var code:ButtonCode? { if case .action(let code) = self { code } else { nil } }
 }
 
 struct RemoteProfile:Codable,Equatable {
+    var layers:KeyLayers?
     var skin:RemoteSkin = .silver
     var systemMic = false
     var toggleMic = false

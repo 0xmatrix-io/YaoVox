@@ -16,6 +16,7 @@ internal sealed class Preferences
     private static readonly string FileName = Path.Combine(Root, "preferences.json");
     public string Device { get; set; } = "";
     public Dictionary<string, Command> Bindings { get; set; } = new();
+    public KeyPlans Plans { get; set; } = new();
     public Dictionary<string, Shortcut> Fallback { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool Toggle { get; set; }
     public string Model { get; set; } = "";
@@ -28,7 +29,7 @@ internal sealed class Preferences
     {
         if (!File.Exists(FileName)) return new();
         var prefs = JsonSerializer.Deserialize<Preferences>(File.ReadAllBytes(FileName)) ?? throw new InvalidDataException();
-        if (prefs.Bindings is null || prefs.Fallback is null || prefs.Seconds is < 0 or > 72000) throw new InvalidDataException();
+        if (prefs.Plans?.Devices == null || prefs.Bindings is null || prefs.Fallback is null || prefs.Seconds is < 0 or > 72000) throw new InvalidDataException();
         return prefs;
     }
     public void Save()

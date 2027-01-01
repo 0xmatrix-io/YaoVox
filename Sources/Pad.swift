@@ -83,23 +83,28 @@ extension ButtonCode {
 
 struct Pad: View {
     @ObservedObject var c:Controller
+    var pick:((ButtonCode)->Void)? = nil
+    func choose(_ key:ButtonCode) {
+        if let pick { pick(key) } else { c.onScreen(key) }
+    }
     @Environment(\.accessibilityReduceMotion) var reduce
     private let silver = LinearGradient(colors:[Color(white:0.54),Color(white:0.88),Color(white:0.98),Color(white:0.91),Color(white:0.79),Color(white:0.58),Color(white:0.84)],startPoint:.leading,endPoint:.trailing)
     private let graphite = LinearGradient(colors:[Color(white:0.11),Color(white:0.24)],startPoint:.topLeading,endPoint:.bottomTrailing)
     func active(_ button:ButtonCode) -> Bool {
-        c.lastButton == button || (button == .mic && c.recording == "遥控器") || c.systemVoiceSlot == button.slot
+        if pick != nil { return button.slot == c.learningSlot }
+        return c.lastButton == button || (button == .mic && c.recording == "遥控器") || c.systemVoiceSlot == button.slot
     }
     func key(_ key:ButtonCode, _ sf:String, _ size:CGFloat, _ x:CGFloat, _ y:CGFloat, top:Bool = false, marker:Bool = false) -> some View {
         let lit = active(key)
         let shape = Circle()
-        return Button { c.onScreen(key) } label:{
+        return Button { choose(key) } label:{
             ZStack {
                 if !marker {
                     shape.fill(top ? LinearGradient(colors:[Color(white:0.97),Color(white:0.77)],startPoint:.leading,endPoint:.trailing) : graphite)
                         .overlay(shape.stroke(.black.opacity(0.7),lineWidth:1.25))
                         .shadow(color:.white.opacity(0.5),radius:0.7,y:1)
                 }
-                if lit { shape.fill(Color.blue).shadow(color:.cyan.opacity(0.65),radius:6) }
+                if lit { shape.fill(pick == nil ? Color.blue : Color.yao).shadow(color:(pick == nil ? Color.cyan : Color.yao).opacity(0.52),radius:5) }
                 if marker { Circle().fill(lit ? .white : Color(white:0.1)).frame(width:3,height:3) }
                 else if key == .tv {
                     Text("TV").font(.system(size:9,weight:.semibold)).padding(.horizontal,3).padding(.vertical,1)
@@ -144,9 +149,9 @@ struct Pad: View {
         let lit = active(code)
         let dark = skin == .graphite || skin == .keypad
         let accent = code == .mic
-        let fill:Color = lit ? .blue : (accent ? (skin == .ivory ? .orange : .teal) : (dark ? Color(white:0.25) : Color.white.opacity(0.89)))
+        let fill:Color = lit ? (pick == nil ? .blue : .yao) : (accent ? (skin == .ivory ? .orange : .teal) : (dark ? Color(white:0.25) : Color.white.opacity(0.89)))
         let symbol:Color = lit || accent ? .white : (code == .power ? .red : (dark ? .white : Color(white:0.15)))
-        return Button { c.onScreen(code) } label:{
+        return Button { choose(code) } label:{
             Image(systemName:code.symbol).font(.system(size:code == .mic ? 19 : 14,weight:.semibold)).foregroundStyle(symbol)
                 .frame(width:width,height:height)
                 .background(fill.gradient,in:RoundedRectangle(cornerRadius:radius))
@@ -199,10 +204,10 @@ struct Pad: View {
     var body:some View {
         VStack(spacing:14) {
             if skin == .silver { silverPad } else { customPad }
-            VStack(spacing:4) {
+            if pick == nil { VStack(spacing:4) {
                 Text(c.configuring ? skin.rawValue : c.feedback).font(.headline).foregroundStyle(c.latestCode == nil ? Color.secondary : Color.blue).lineLimit(1)
                 Text(c.configuring ? "外观预览" : c.activity).font(.system(size:12,weight:.medium)).foregroundStyle(.secondary).lineLimit(2)
-            }.frame(width:215,height:48)
+            }.frame(width:215,height:48) }
         }
     }
 }

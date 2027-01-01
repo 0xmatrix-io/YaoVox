@@ -188,6 +188,7 @@ struct NavigationConsent {
 
 extension Controller {
     func updateForeground() {
+        gestures.reset(); repeater?.cancel(); repeatSlot = nil
         if !live.pointer.active { live.dismissPicker() }
         guard liveMode else { return }
         let app = NSWorkspace.shared.frontmostApplication

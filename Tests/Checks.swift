@@ -604,6 +604,7 @@ import Foundation
         precondition(ab.liveMode && restored.recognizer == .sense)
         print("PASS: no send in comparison, reference scoring, literal Chinese, preference migration, switching")
         try testRemoteSettings()
+        try await testKeyLayers()
         try checkExample()
         let controller = Controller(saved:false)
         controller.basic = false
@@ -916,5 +917,59 @@ import Foundation
         } catch {
             await cli.shutdown(); print("FAILED:",error.localizedDescription); exit(1)
         }
+    }
+}
+
+extension Checks {
+    @MainActor static func testKeyLayers() async throws {
+        let plus = ButtonCode.plus.slot, center = ButtonCode.center.slot
+        var old = RemoteProfile()
+        old.bindings[plus] = .shortcut(Shortcut())
+        let bytes = try JSONEncoder().encode(old)
+        precondition(!String(decoding:bytes,as:UTF8.self).contains("layers"))
+        var profile = try JSONDecoder().decode(RemoteProfile.self,from:bytes)
+        let app = try JSONDecoder().decode(KeyApp.self,from:Data(#"{"name":"Test","id":"fixture.app","path":"/fixture.app"}"#.utf8))
+        profile.keyLayers.apps[app.id] = AppBindings(app:app)
+        profile.setBinding(.sound(.louder),slot:plus,trigger:.tap,app:app.id)
+        profile.setBinding(.sequence([.open(app),.wait,.focus]),slot:center,trigger:.double,app:app.id)
+        profile.setBinding(.action(.home),slot:center,trigger:.hold,app:nil)
+        profile.suggestHolds(app:nil)
+        profile.setBinding(.disabled,slot:center,trigger:.hold,app:app.id)
+        let loaded = try JSONDecoder().decode(RemoteProfile.self,from:JSONEncoder().encode(profile))
+        precondition(loaded == profile && loaded.nativeVoice)
+        precondition(loaded.mapping(slot:plus,key:.plus,app:"unknown").tap == .shortcut(Shortcut()))
+        precondition(loaded.mapping(slot:plus,key:.plus,app:app.id).tap == .sound(.louder))
+        precondition(loaded.mapping(slot:center,key:.center,app:app.id).hold == nil)
+        precondition(loaded.mapping(slot:center,key:.center,app:nil).hold == .action(.home))
+        precondition(loaded.mapping(slot:center,key:.center,app:app.id).double == .sequence([.open(app),.wait,.focus]))
+        profile.setBinding(nil,slot:plus,trigger:.tap,app:app.id)
+        precondition(profile.mapping(slot:plus,key:.plus,app:app.id).tap == .shortcut(Shortcut()))
+        profile.setBinding(.action(.back),slot:ButtonCode.mic.slot,trigger:.hold,app:app.id)
+        precondition(profile.mapping(slot:ButtonCode.mic.slot,key:.mic,app:app.id).immediate)
+        precondition(KeyStep.valid([.open(app),.wait,.focus]) && !KeyStep.valid([.focus,.open(app)]))
+        precondition(!KeyStep.valid([.shortcut(Shortcut(key:36))]) && !KeyStep.valid(Array(repeating:.focus,count:6)))
+        print("PASS: old bindings, scoped overrides, inherited actions, microphone and sequence safeguards")
+        let router = KeyGestureRouter()
+        var events:[KeyTrigger] = []
+        let full = KeyMap(tap:.action(.up),double:.action(.down),hold:.action(.home))
+        @MainActor func input(_ map:KeyMap,_ context:String = "a") { router.down(plus,map:map,context:context) { trigger,value in
+            precondition(value == map[trigger]); events.append(trigger)
+        } }
+        input(.init(tap:.disabled,double:nil,hold:nil)); precondition(events == [.tap])
+        router.up(plus); events.removeAll()
+        input(full); input(full); router.up(plus); precondition(events.isEmpty)
+        input(full); router.up(plus)
+        try await Task.sleep(for:.milliseconds(315)); precondition(events == [.double])
+        input(full); try await Task.sleep(for:.milliseconds(540)); router.up(plus)
+        precondition(events == [.double,.hold])
+        input(full); router.up(plus); try await Task.sleep(for:.milliseconds(315))
+        precondition(events == [.double,.hold,.tap])
+        input(full); router.up(plus); input(full,"b"); router.up(plus); router.reset()
+        try await Task.sleep(for:.milliseconds(315)); precondition(events.count == 3)
+        let controller = Controller(saved:false)
+        controller.configure();controller.trialMode = true
+        for _ in 0..<2 { controller.remote.button(.center,true);controller.remote.button(.center,false) }
+        precondition(controller.trialSerial == 1 && controller.lastTrial == .double && controller.recording.isEmpty && controller.live.confirm == nil)
+        print("PASS: instant tap, delayed tap, repeated down, hold, double, cancellation and isolated physical preview")
     }
 }

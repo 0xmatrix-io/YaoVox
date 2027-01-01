@@ -72,6 +72,7 @@ internal static class Program
     {
         void Check(bool result,string name) { if (!result) throw new Exception(name); }
         Check(Environment.Is64BitProcess && OperatingSystem.IsWindowsVersionAtLeast(10,0,19041),"OS");
+        Task.Run(KeyPlanChecks.Verify).GetAwaiter().GetResult();
         using var form=new Window(new Preferences());
         Check(form.Controls.Count>=4 && form.Icon!=null,"UI");
         if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true") {
@@ -86,6 +87,16 @@ internal static class Program
                 using var bitmap=new Bitmap(form.Width,form.Height);
                 form.DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));
                 bitmap.Save($"preview-{tabs.SelectedIndex}.png",System.Drawing.Imaging.ImageFormat.Png);
+            }
+            using (var dialog=new PlanDialog(new Preferences(),new Remote.Device("fixture","RC001-MS",0,12,1,true,[]),null)) {
+                dialog.Show(form);
+                Application.DoEvents();
+                dialog.Preview("c:65",true);dialog.Preview("c:65",false);
+                dialog.Preview("c:65",true);dialog.Preview("c:65",false);
+                using var bitmap=new Bitmap(dialog.Width,dialog.Height);
+                dialog.DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));
+                bitmap.Save("preview-keymap.png",System.Drawing.Imaging.ImageFormat.Png);
+                dialog.ResetPreview();dialog.Close();
             }
             form.Close();
             VerifyButtons();

@@ -29,7 +29,7 @@ struct RemoteHome: View {
                         state(c.nativeMic ? remote.ready : remote.exclusive,c.nativeMic ? remote.audioState : "Mac 当前输入")
                     }
                     Button("语音设置") { c.configure(speech:true) }.disabled(c.locked)
-                    Button { c.configure() } label:{ Label("按键设置",systemImage:"slider.horizontal.3") }.disabled(c.locked)
+                    Button { c.configure() } label:{ Label("键位方案",systemImage:"keyboard") }.disabled(c.locked)
                     Button(remote.listening ? "重连" : "连接") { if c.firstConnection { c.configure(devices:true) } else { remote.enable() } }.disabled(c.locked)
                     Menu {
                         Button(pin ? "取消置顶" : "窗口置顶") {
@@ -319,7 +319,11 @@ extension RemoteHome {
             if !c.speechTiming.isEmpty {
                 Text(c.speechTiming).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            Text(c.profile.bindings.isEmpty ? "左右切窗口，音量键切助手。上下选答案，中键确认。" : "已使用自定义按键。按键设置里可试按和修改。").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            let name = c.layerID.flatMap { c.profile.layers?.apps[$0]?.app.name } ?? "通用"
+            Button { c.configure() } label:{
+                Label(name + "键位 · 音量加 " + c.assignment(.plus).title + " · 左键 " + c.assignment(.left).title,systemImage:"keyboard")
+                    .lineLimit(1)
+            }.buttonStyle(.plain).font(.callout).foregroundStyle(.secondary).disabled(c.locked)
         }
     }
     func example(_ icon:String,_ label:String,_ command:String) -> some View {
