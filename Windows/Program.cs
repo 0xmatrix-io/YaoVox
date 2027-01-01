@@ -38,30 +38,34 @@ internal static class Program
         host.Controls.AddRange([input,send,stop]);
         int taps=0;
         send.Click+=(_,_)=>{taps++;input.Clear();};
-        host.Show();
-        input.Focus();
-        var handle=input.Handle;
-        void Run(bool blocked) {
-            Application.DoEvents();
-            var job=Task.Run(()=>{
+        Exception? failure=null;
+        async Task Run(bool blocked) {
+            var handle=input.Handle;
+            await Task.Run(()=>{
                 var field=System.Windows.Automation.AutomationElement.FromHandle(handle);
                 if (field.Current.ProcessId!=Environment.ProcessId) throw new InvalidOperationException("fixture");
                 var controls=Composer.Buttons(field);
                 int i=Policy.Pick(controls.Select(x=>x.Kind).ToArray());
                 if (blocked) {
-                    if (controls.Count!=2 || i!=-1) throw new InvalidOperationException("stop guard");
+                    if (controls.Count!=2 || i!=-1) throw new InvalidOperationException($"stop guard: {controls.Count} / {i}");
                     return;
                 }
                 if (i<0 || controls[i].Button.Current.ProcessId!=Environment.ProcessId) throw new InvalidOperationException("send");
                 ((System.Windows.Automation.InvokePattern)controls[i].Button.GetCurrentPattern(System.Windows.Automation.InvokePattern.Pattern)).Invoke();
             });
-            while (!job.IsCompleted) { Application.DoEvents(); Thread.Sleep(10); }
-            job.GetAwaiter().GetResult();
-            Application.DoEvents();
         }
-        Run(true);
-        stop.Hide();
-        Run(false);
+        host.Shown+=async (_,_)=>{
+            try {
+                input.Focus();
+                await Run(true);
+                stop.Hide();
+                await Run(false);
+                for(int i=0;i<30 && taps==0;i++) await Task.Delay(20);
+            } catch (Exception e) { failure=e; }
+            finally { host.Close(); }
+        };
+        Application.Run(host);
+        if (failure!=null) throw new InvalidOperationException("Local UI Automation",failure);
         if (taps!=1 || input.TextLength!=0) throw new InvalidOperationException("submit count");
     }
     static void Verify()

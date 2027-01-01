@@ -177,24 +177,31 @@ internal static class Composer
         if (bounds.IsEmpty) throw new InvalidOperationException();
         bounds.Inflate(200,155);
         var result=new List<(UI,ActionKind)>();
+        var cache=new CacheRequest { TreeScope=TreeScope.Element };
+        cache.Add(UI.ControlTypeProperty);
+        cache.Add(UI.IsOffscreenProperty);
+        cache.Add(UI.BoundingRectangleProperty);
         var timer=Stopwatch.StartNew();
         int visited=0;
         UI child=field;
         for (int depth=0;depth<8;depth++) {
             var container=Tree.GetParent(child);
-            if (container==null) break;
+            if (container==null || Automation.Compare(container,UI.RootElement)) break;
             var stack=new Stack<UI>();
             stack.Push(container);
             while (stack.TryPop(out var node)) {
-                for (var b=Tree.GetFirstChild(node);b!=null;b=Tree.GetNextSibling(b)) {
-                    if (++visited>175 || timer.ElapsedMilliseconds>950) throw new TimeoutException();
-                    if (Automation.Compare(b,child) || b.Current.IsOffscreen) continue;
-                    var type=b.Current.ControlType;
-                    if (type==ControlType.Button && bounds.IntersectsWith(b.Current.BoundingRectangle)) {
+                for (var b=Tree.GetFirstChild(node,cache);b!=null;b=Tree.GetNextSibling(b,cache)) {
+                    if (++visited>175 || timer.ElapsedMilliseconds>1600)
+                        throw new TimeoutException($"Composer lookup depth={depth}, controls={visited}, ms={timer.ElapsedMilliseconds}");
+                    var info=b.Cached;
+                    if (info.IsOffscreen) continue;
+                    var type=info.ControlType;
+                    if (type==ControlType.Button && bounds.IntersectsWith(info.BoundingRectangle)) {
                         var action=Kind(b);
                         if (action!=ActionKind.Other) result.Add((b,action));
                     }
-                    if (type==ControlType.Group || type==ControlType.Pane || type==ControlType.ToolBar || type==ControlType.Custom) stack.Push(b);
+                    if ((type==ControlType.Group || type==ControlType.Pane || type==ControlType.ToolBar || type==ControlType.Custom)
+                        && !Automation.Compare(b,child)) stack.Push(b);
                 }
             }
             if (result.Count>0 || container.Current.ControlType==ControlType.Window || container.Current.ControlType==ControlType.Document) break;

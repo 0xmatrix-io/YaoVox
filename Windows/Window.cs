@@ -90,7 +90,7 @@ internal sealed class Window : Form
         var key=new TextBox{Width=228,UseSystemPasswordChar=true,MaxLength=1024,PlaceholderText=prefs.Secret==null?"豆包语音 API Key":"已加密保存，留空不改"};
         var cloud=new CheckBox{Text="用豆包",Checked=prefs.Cloud,AutoSize=true};
         var smart=new CheckBox{Text="智能整理",Checked=prefs.Smart,AutoSize=true};
-        speech.Controls.Add(Row(key,cloud,smart));
+        speech.Controls.Add(Row(Label("语音 API Key",9),key,cloud,smart));
         var minutes=new NumericUpDown{Minimum=0,Maximum=1200,Width=82};
         var expiry=new DateTimePicker{Format=DateTimePickerFormat.Short,Width=145,Value=DateTime.Today};
         speech.Controls.Add(Row(Label("首次分配（分钟）",9),minutes,Label("截止日零点",9),expiry));
