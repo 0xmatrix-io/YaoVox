@@ -1,6 +1,55 @@
 import AppKit
 import SwiftUI
 
+/// The optional grant is bound to one installed app and this controller session.
+/// It cannot be used to authorize screen uploads, text entry or other tools.
+struct NavigationConsent {
+    struct App:Hashable,Codable {
+        let bundle:String
+        let path:String
+        @MainActor static func installed(_ id:String) -> Self? {
+            guard id != Bundle.main.bundleIdentifier, id.contains("."), id.count <= 150,
+                  id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-_".contains($0)) }),
+                  LiveFocus.safeApplication(id),
+                  let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:id),
+                  url.pathExtension == "app", Bundle(url:url)?.bundleIdentifier == id else { return nil }
+            let path = url.resolvingSymlinksInPath().path
+            guard NSRunningApplication.runningApplications(withBundleIdentifier:id).allSatisfy({
+                $0.isTerminated || $0.bundleURL?.resolvingSymlinksInPath().path == path
+            }) else { return nil }
+            return Self(bundle:id,path:path)
+        }
+        var name:String {
+            switch bundle {
+            case "com.apple.systempreferences": "系统设置"
+            case "com.apple.finder": "访达"
+            default: (FileManager.default.displayName(atPath:path) as NSString).deletingPathExtension
+            }
+        }
+    }
+    private var grant:(app:App,until:ContinuousClock.Instant)?
+    private var pressed:(slot:String,start:ContinuousClock.Instant)?
+    var offered:App?
+    mutating func begin(_ slot:String,now:ContinuousClock.Instant = .now) {
+        guard offered != nil, pressed == nil else { return }
+        pressed = (slot,now)
+    }
+    mutating func release(_ slot:String,now:ContinuousClock.Instant = .now) -> Bool {
+        guard let pressed, pressed.slot == slot, let offered else { return false }
+        self.pressed = nil
+        let held = pressed.start.duration(to:now)
+        if held >= .seconds(1) && held < .seconds(6) {
+            grant = (offered,now.advanced(by:.seconds(600)))
+        }
+        return true
+    }
+    func permits(_ app:App,now:ContinuousClock.Instant = .now) -> Bool {
+        guard let grant else { return false }
+        return grant.app == app && now < grant.until
+    }
+    mutating func endPrompt() { offered = nil; pressed = nil }
+}
+
 @MainActor final class LiveSession {
     enum Confirmation {
         case button(LiveFocus,LiveFocus.ButtonTarget)
@@ -26,7 +75,68 @@ import SwiftUI
     var computerTimer:Task<Void,Never>?
     var computerArmed:Bool { Date() < computerDeadline }
     var computerRecording = false
-    func disarmComputer() {
+    var navigationConsent = NavigationConsent()
+    var codexActive = false
+    var codexWaiting = false
+    var codexAllowed = false
+    private var backgroundSwitch:Task<Void,Never>?
+    private var returningToTarget = false
+    func switchDuringTask(_ step:Int) {
+        guard codexActive, !returningToTarget, backgroundSwitch == nil else { return }
+        // A manual switch must not replace or cancel the active Codex task.
+        backgroundSwitch = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            _ = try? await self.windows.move(step)
+            if !Task.isCancelled { self.backgroundSwitch = nil }
+        }
+    }
+    func stopBackgroundSwitch() {
+        returningToTarget = true
+        backgroundSwitch?.cancel()
+        backgroundSwitch = nil
+    }
+    private var promptID:UUID?
+    func beginApproval() -> UUID {
+        let id = UUID()
+        promptID = id; codexWaiting = true; codexAllowed = false
+        return id
+    }
+    func answerApproval(_ id:UUID,allow:Bool) {
+        guard codexActive, codexWaiting, promptID == id else { return }
+        codexAllowed = allow; codexWaiting = false
+        promptID = nil
+    }
+    func resetCodex() {
+        stopBackgroundSwitch()
+        returningToTarget = false
+        navigationConsent.endPrompt()
+        promptID = nil
+        codexActive = false; codexWaiting = false; codexAllowed = false
+    }
+    var prepared:CodexComputer?
+    private var releasePreparation:Task<Void,Never>?
+    func prepareComputer(_ mode:ComputerMode,localFirst:Bool) {
+        guard mode.flexible, !localFirst else { return }
+        let client = CodexComputer(screen:true,sky:mode == .skydive)
+        prepared = client
+        client.prewarm()
+        releasePreparation = Task { [weak self,weak client] in
+            do { try await Task.sleep(for:.seconds(50)) } catch { return }
+            guard let self, let client, self.prepared === client else { return }
+            self.discardPreparation()
+        }
+    }
+    func takePreparation() -> CodexComputer? {
+        releasePreparation?.cancel(); releasePreparation = nil
+        defer { prepared = nil }
+        return prepared
+    }
+    @discardableResult func discardPreparation() -> Task<Void,Never>? {
+        guard let client = takePreparation() else { return nil }
+        return Task { await client.discard() }
+    }
+    func disarmComputer(keepPreparation:Bool = false) {
+        if !keepPreparation { discardPreparation() }
         computerTimer?.cancel(); computerTimer = nil; computerDeadline = .distantPast
     }
     var capture:LiveFocus?
@@ -67,7 +177,8 @@ import SwiftUI
     }
     func stop() {
         focusRetry?.cancel()
-        disarmComputer(); computerRecording = false
+        disarmComputer(); computerRecording = false; resetCodex()
+        navigationConsent = NavigationConsent()
         windows.reset()
         dismissPicker()
         capture = nil; origin = nil; switched = false
@@ -81,7 +192,11 @@ extension Controller {
         guard liveMode else { return }
         let app = NSWorkspace.shared.frontmostApplication
         if live.cleared?.blank.app.processIdentifier != app?.processIdentifier { live.forgetClear() }
-        if let pid = live.origin, pid != app?.processIdentifier { live.switched = true }
+        if let pid = live.origin, pid != app?.processIdentifier,
+           !(live.codexActive && setup.computerMode.flexible) {
+            live.switched = true
+            if live.codexActive { cancelRecognition() }
+        }
         if live.confirm != nil { live.cancelPrompt(); live.hud.hide(); status = "已切换应用，取消待确认操作" }
         if live.lastEdit?.after.app.processIdentifier != app?.processIdentifier { live.forgetEdit() }
         guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
@@ -97,14 +212,15 @@ extension Controller {
         updateForeground()
         live.forgetClear()
         live.computerRecording = live.computerArmed
-        live.disarmComputer()
+        live.disarmComputer(keepPreparation:live.computerRecording)
         live.origin = NSWorkspace.shared.frontmostApplication?.processIdentifier
         live.switched = false
         recentSpeech = ""
         if live.computerRecording {
             live.capture = LiveFocus.capture(readText:false)
             let name = live.capture.map { " · " + $0.name } ?? ""
-            live.hud.show("当前窗口操作"+name+" · 正在听",icon:"mic.fill",seconds:VoiceSession.maxSeconds+1)
+            let scope = setup.computerMode.flexible ? setup.navigationTitle : "当前窗口操作" + name
+            live.hud.show(scope + " · 正在听",icon:"mic.fill",seconds:VoiceSession.maxSeconds+1)
             return
         }
         live.hud.show(frontName.isEmpty ? "正在听，请说话" : frontName + "  ·  正在听",icon:"mic.fill",seconds:VoiceSession.maxSeconds+1)
@@ -125,6 +241,7 @@ extension Controller {
         }
     }
     func endLive(_ result:String, error:Bool = false) {
+        live.discardPreparation()
         live.computerRecording = false
         live.origin = nil; live.capture = nil
         status = result
@@ -315,6 +432,18 @@ extension Controller {
         performLive { try await self.live.windows.move(step) }
     }
     func liveKey(_ key:ButtonCode) {
+        if live.codexActive {
+            if key == .back || key == .power { cancelRecognition(); return }
+            if setup.computerMode == .skydive, let step = key.windowStep,
+               remote.exclusive, lastSource == "实体" {
+                live.switchDuringTask(step)
+                return
+            }
+            if key == .center, live.codexWaiting, live.navigationConsent.offered == nil, remote.exclusive, lastSource == "实体" {
+                live.codexAllowed = true; live.codexWaiting = false
+            }
+            return
+        }
         if key == .power { armComputer(); return }
         if live.computerArmed && key != .mic && key != .alternateMic {
             live.disarmComputer()
@@ -398,7 +527,19 @@ extension Controller {
         }.font(.system(size:15,weight:.medium)).padding(.horizontal,21).frame(height:44)
             .background(Color(white:0.105).opacity(0.96),in:Capsule()),seconds:seconds)
     }
-    func present<V:View>(_ content:V,seconds:Int) {
+    func showApproval(_ text:String,keys:String,answer:@escaping @MainActor (Bool) -> Void) {
+        present(VStack(spacing:10) {
+            Text(text).foregroundStyle(.white).lineLimit(nil).fixedSize(horizontal:false,vertical:true)
+            HStack(spacing:12) {
+                Button("取消") { answer(false) }
+                Button("允许一次") { answer(true) }.buttonStyle(.borderedProminent)
+            }.controlSize(.large).environment(\.colorScheme,.dark)
+            if !keys.isEmpty { Text(keys).font(.callout).foregroundStyle(.cyan) }
+        }.font(.system(size:15,weight:.medium)).multilineTextAlignment(.center)
+          .frame(maxWidth:480).padding(16)
+          .background(Color(white:0.105).opacity(0.97),in:RoundedRectangle(cornerRadius:16)),seconds:20,interactive:true)
+    }
+    func present<V:View>(_ content:V,seconds:Int,interactive:Bool = false) {
         hide()
         guard let screen = NSScreen.main else { return }
         let panel = self.panel ?? NSPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],
@@ -406,7 +547,8 @@ extension Controller {
         self.panel = panel
         panel.isReleasedWhenClosed = false
         panel.backgroundColor = .clear; panel.isOpaque = false; panel.hasShadow = true
-        panel.hidesOnDeactivate = false; panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false; panel.ignoresMouseEvents = !interactive
+        panel.becomesKeyOnlyIfNeeded = true
         panel.level = .floating; panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle]
         let view = NSHostingView(rootView:content)
         panel.contentView = view

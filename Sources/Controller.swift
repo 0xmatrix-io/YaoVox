@@ -26,12 +26,12 @@ import UniformTypeIdentifiers
     let persistent:Bool
     var profile:RemoteProfile { setup.current }
     func saveSetup() { if persistent { setup.save() } }
-    func configure(devices:Bool = false,speech:Bool = false) {
+    func configure(devices:Bool = false,speech:Bool = false,computer:Bool = false) {
         guard !locked else { return }
         disarmCloud()
         live.stop(); resetStage(); pickedKey = ""; activeBindings.removeAll()
         learningSlot = ButtonCode.up.slot
-        learning = nil; settingsTab = speech ? 2 : devices ? 1 : 0
+        learning = nil; settingsTab = computer ? 3 : speech ? 2 : devices ? 1 : 0
         configuring = true
     }
     func useDevice(_ device:RemoteDevice) {
@@ -274,7 +274,14 @@ import UniformTypeIdentifiers
         }
         if !down {
             if systemVoiceSlot == slot { systemVoice(slot,down:false) }
-            if let code = activeBindings.removeValue(forKey:slot)?.code { live.pointer.release(code) }
+            if let code = activeBindings.removeValue(forKey:slot)?.code {
+                live.pointer.release(code)
+                if code == .center, remote.exclusive, live.codexActive, live.codexWaiting,
+                   live.navigationConsent.release(slot) {
+                    live.codexAllowed = true
+                    live.codexWaiting = false
+                }
+            }
             return
         }
         guard !sheet, NSApp?.modalWindow == nil, activeBindings[slot] == nil else { return }
@@ -285,6 +292,9 @@ import UniformTypeIdentifiers
         // Honor learned navigation buttons, including buttons from consumer HID pages.
         if navigating, case .shortcut = act, let key, key != .mic { act = .action(key) }
         activeBindings[slot] = act
+        if act == .action(.center), remote.exclusive, live.codexActive, live.codexWaiting {
+            live.navigationConsent.begin(slot)
+        }
         if basic { activity = act.title }
         if act == .action(.mic), (key != .mic || !nativeMic) {
             systemVoice(slot,down:true)
@@ -505,6 +515,8 @@ import UniformTypeIdentifiers
         remote.onLoss = { [weak self] in
             guard let self else { return }
             self.activeBindings.removeAll()
+            self.live.navigationConsent = NavigationConsent()
+            if self.live.codexActive { self.cancelRecognition() }
             if self.systemVoiceSlot != nil { self.finish(false) }
             self.live.pointer.stop()
         }
@@ -614,14 +626,14 @@ import UniformTypeIdentifiers
         line.voice = AVSpeechSynthesisVoice(language:"zh-CN")
         reader.speak(line)
     }
-    func interpret(_ words:String) {
+    func interpret(_ words:String,released:TimeInterval? = nil) {
         recentSpeech = words
         if basic && testOnly {
             heard = words; status = "收音成功，试按模式不会发送"
             return
         }
         if liveMode {
-            if live.computerRecording { operateWindow(words); return }
+            if live.computerRecording { operateWindow(words,released:released); return }
             receiveLive(words, action:DictationRoute.classify(words,editing:live.capture?.editing == true,polish:shouldProofread,targets:basicTargets.map { destinations[$0].name }))
             return
         }
@@ -817,7 +829,7 @@ import UniformTypeIdentifiers
                     }
                     return
                 }
-                if liveMode || id == target.id { interpret(words) }
+                if liveMode || id == target.id { interpret(words,released:released) }
             } catch {
                 guard stamp == generation else { return }
                 busy = false; status = error.localizedDescription
@@ -830,10 +842,45 @@ import UniformTypeIdentifiers
         let context = Proofreader.Context(assistant:chat,previous:live.precedingDictation(),lexicon:PersonalWords(setup.dictionary))
         return Proofreader.candidate(words,editing:live.capture?.caret != nil,context:context)
     }
+    func startComputerTask(origin:LiveFocus?,target:String,command:ScreenCommand? = nil,released:TimeInterval? = nil) {
+        guard !locked, setup.computerMode != .local, liveMode, remote.exclusive else { return }
+        let stamp = UUID()
+        generation = stamp
+        live.origin = origin?.app.processIdentifier
+        live.codexActive = true
+        busy = true
+        let mode = setup.computerMode
+        activeTask = Task {
+            do {
+                let result = try await runComputer(origin:origin,target:target,mode:mode,command:command)
+                guard generation == stamp else { return }
+                if let released {
+                    speechTiming += String(format:" · 松开后 %.2f 秒",ProcessInfo.processInfo.systemUptime - released)
+                }
+                status = result
+                live.hud.show(result,icon:"desktopcomputer",seconds:5)
+            } catch {
+                guard generation == stamp else { return }
+                // Settings and reconnect notifications may overwrite status.
+                // Keep a short failure reason with this in-memory transcript.
+                if mode == .skydive {
+                    speechTiming += " · 未完成 · " + String(error.localizedDescription.prefix(40))
+                }
+                endLive(error.localizedDescription,error:true)
+            }
+            live.resetCodex()
+            live.origin = nil
+            busy = false
+            activeTask = nil
+        }
+    }
     func cancelRecognition() {
-        guard liveMode && busy && live.origin != nil else { return }
+        guard liveMode && busy && (live.origin != nil || live.codexActive) else { return }
         generation = UUID(); activeTask?.cancel(); busy = false
-        endLive("已取消识别")
+        let wasCodex = live.codexActive
+        if wasCodex { live.navigationConsent = NavigationConsent() }
+        live.resetCodex()
+        endLive(wasCodex ? "已停止 Computer Use，请核对当前窗口" : "已取消识别")
     }
     func press(_ code: ButtonCode) {
         guard !sheet, NSApp?.modalWindow == nil else { return }
@@ -970,11 +1017,15 @@ import UniformTypeIdentifiers
         disarmCloud()
         cloudStream?.cancel(); cloudStream = nil
         if comparisonActive && !recording.isEmpty { finish(false) }
+        let computer = live.codexActive ? activeTask : nil
+        let preparation = live.discardPreparation()
         live.stop()
         transcript?.cancel(); transcript = nil
         generation = UUID(); activeTask?.cancel(); timeout?.cancel()
         modelTask?.cancel()
         remote.disable(); mic.end(); reader.stopSpeaking(at:.immediate)
+        await computer?.value
+        await preparation?.value
         await terminals.shutdown()
     }
 }

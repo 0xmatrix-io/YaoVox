@@ -84,12 +84,70 @@ enum CloudTextStyle:String,CaseIterable,Codable {
     case quick = "快速纠错"
 }
 
+enum NavigationPolicy:String,CaseIterable {
+    case always, ask, custom
+    var title:String {
+        switch self {
+        case .always: "始终允许"
+        case .ask: "每次询问"
+        case .custom: "自定义"
+        }
+    }
+}
+
 struct RemoteSetup:Codable {
     static let storage = "remote-profiles-v1"
     var selected = RemoteDevice.mi
     var profiles = [String:RemoteProfile]()
     var dictionary = ""
     var localModel:LocalModel?
+    private var computerChoice:String?
+    private var localNavigation:Bool?
+    var localFirst:Bool {
+        get { localNavigation ?? true }
+        set { localNavigation = newValue }
+    }
+    var prefersLocal:Bool { computerMode.flexible && localFirst }
+    var navigationTitle:String { prefersLocal ? "本机优先 · " + computerMode.title : computerMode.title }
+    // The same policy applies to the native plugin and OpenSkydive. A
+    // missing field is a pre-policy profile; unknown values fail closed.
+    private var navigationChoice:String?
+    var navigationPolicy:NavigationPolicy {
+        get {
+            guard let navigationChoice else { return .always }
+            return NavigationPolicy(rawValue:navigationChoice) ?? .ask
+        }
+        set { navigationChoice = newValue.rawValue }
+    }
+    private var navigationGrants:[String:Set<NavigationConsent.App>]?
+    var allowedApps:Set<NavigationConsent.App> {
+        guard let navigationGrants else { return [] }
+        if let shared = navigationGrants["shared"] { return shared }
+        // Only import entries previously enabled for every available mode.
+        var common = navigationGrants[ComputerMode.display.rawValue] ?? []
+        common.formIntersection(navigationGrants[ComputerMode.codex.rawValue] ?? [])
+        common.formIntersection(navigationGrants[ComputerMode.skydive.rawValue] ?? [])
+        return common
+    }
+    mutating func setNavigation(_ app:NavigationConsent.App,enabled:Bool) {
+        guard computerMode != .local, navigationPolicy == .custom else { return }
+        var apps = allowedApps
+        if enabled {
+            apps = apps.filter { $0.bundle != app.bundle }
+            apps.insert(app)
+        } else { apps.remove(app) }
+        navigationGrants = ["shared":apps]
+    }
+    @MainActor func allowsNavigation(_ id:String,mode:ComputerMode,temporary:NavigationConsent? = nil) -> Bool {
+        guard mode != .local, computerMode == mode, navigationPolicy != .ask,
+              let app = NavigationConsent.App.installed(id) else { return false }
+        return navigationPolicy == .always || allowedApps.contains(app)
+            || (mode == .display && temporary?.permits(app) == true)
+    }
+    var computerMode:ComputerMode {
+        get { computerChoice.flatMap(ComputerMode.init(rawValue:)) ?? .local }
+        set { computerChoice = newValue.rawValue }
+    }
     // Decode older model tags as strings so a retired choice never
     // invalidates the user's button assignments and personal dictionary.
     private var chosenEngine:String? = SpeechEngine.doubao.rawValue

@@ -40,12 +40,15 @@ import ApplicationServices
         let field = readText ? focusedField(root) : nil
         return LiveFocus(app:app,window:window,caret:field.flatMap { readCaret($0,app) },field:field)
     }
+    static func safeApplication(_ bundle:String) -> Bool {
+        let appID = bundle.lowercased()
+        return !["terminal","iterm","warp-terminal","ghostty","alacritty","wezterm","1password","bitwarden","keychainaccess","com.apple.passwords"].contains(where:appID.contains)
+    }
     static func allowed(_ role:String, subrole:String, details:String, appID:String) -> Bool {
-        let appID = appID.lowercased()
         return ["AXTextField","AXTextArea","AXComboBox"].contains(role)
             && !subrole.lowercased().contains("secure")
             && !["password","passcode","密码","密碼","验证码","驗證碼","one-time code","terminal","终端","終端"].contains(where:details.lowercased().contains)
-            && !["terminal","iterm","warp-terminal","ghostty","alacritty","wezterm","1password","bitwarden","keychainaccess","com.apple.passwords"].contains(where:appID.contains)
+            && safeApplication(appID)
     }
     static func focusedField(_ root:AXUIElement) -> AXUIElement? {
         guard let e = Desktop.element(root,kAXFocusedUIElementAttribute) else { return nil }
@@ -293,14 +296,17 @@ extension LiveFocus {
         let s = raw.normalized
         return !s.isEmpty && ComposerAction.classify(raw) != .interrupt && !["允许","允許","授权","授權","同意","购买","購買","付款","支付","永久删除","永久刪除","抹掉","清空废纸篓","解锁","安裝","安装","allow","authorize","buy","purchase","erase","install","paynow"].contains(where:s.contains)
     }
-    private func title(_ e:AXUIElement) -> String? {
+    static func buttonTitle(_ e:AXUIElement) -> String? {
         for key in [kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute] {
             if let text = Desktop.get(e,key) as? String, !text.trimmed.isEmpty { return text.trimmed }
         }
         return nil
     }
     func buttons() async throws -> [ButtonTarget] {
-        try checkWindow()
+        try await Self.buttons(in:window,validate:{ try self.checkWindow() })
+    }
+    static func buttons(in window:AXUIElement,validate:() throws -> Void) async throws -> [ButtonTarget] {
+        try validate()
         var queue = [window], index = 0, found = [ButtonTarget]()
         var seen = Set<AXUIElement>()
         let start = ProcessInfo.processInfo.systemUptime
@@ -310,10 +316,10 @@ extension LiveFocus {
             }
             let e = queue[index]; index += 1
             guard seen.insert(e).inserted else { continue }
-            if index % 18 == 0 { await Task.yield(); try checkWindow() }
+            if index % 18 == 0 { await Task.yield(); try validate() }
             let role = Desktop.get(e,kAXRoleAttribute) as? String ?? ""
             if ["AXButton","AXLink","AXRadioButton","AXPopUpButton","AXMenuButton","AXCheckBox","AXMenuItem"].contains(role) {
-                guard let name = title(e), Self.safeButton(name), name.count < 160,
+                guard let name = buttonTitle(e), Self.safeButton(name), name.count < 160,
                       (Desktop.get(e,"AXHidden") as? Bool) != true,
                       !["AXCloseButton","AXMinimizeButton","AXZoomButton","AXFullScreenButton"].contains(Desktop.get(e,kAXSubroleAttribute) as? String ?? ""),
                       (Desktop.get(e,kAXEnabledAttribute) as? Bool) != false else { continue }
@@ -327,7 +333,7 @@ extension LiveFocus {
             let children = visible.isEmpty ? (Desktop.get(e,kAXChildrenAttribute) as? [AXUIElement] ?? []) : visible
             queue.append(contentsOf:children.prefix(max(0,2001-queue.count)))
         }
-        try checkWindow()
+        try validate()
         return found.sorted { $0.priority < $1.priority }
     }
     func findButton(_ label:String) async throws -> ButtonTarget {

@@ -33,7 +33,8 @@ struct RemoteSettings:View {
                     Text("按键").tag(0)
                     Text("设备与外观").tag(1)
                     Text("语音设置").tag(2)
-                }.pickerStyle(.segmented).labelsHidden().frame(width:322).disabled(c.busy)
+                    Text("电脑操作").tag(3)
+                }.pickerStyle(.segmented).labelsHidden().frame(width:412).disabled(c.busy)
                 Spacer()
                 Button("完成") { c.configuring = false }.buttonStyle(.borderedProminent).disabled(c.busy)
                 } else {
@@ -45,7 +46,8 @@ struct RemoteSettings:View {
             if let session = c.learning { matchButtons(session) }
             else if tab == 0 { keys }
             else if tab == 1 { device }
-            else { speech }
+            else if tab == 2 { speech }
+            else { ComputerSettings(c:c) }
             Divider()
             HStack {
                 Circle().fill(remote.exclusive ? Color.green : Color.orange).frame(width:7,height:7)
@@ -57,6 +59,9 @@ struct RemoteSettings:View {
         }.frame(width:674,height:560)
         .interactiveDismissDisabled(c.busy)
         .onAppear { tab = c.settingsTab; refresh() }
+        .onChange(of:c.setup.computerMode) { _,_ in c.saveSetup() }
+        .onChange(of:c.setup.localFirst) { _,_ in c.saveSetup() }
+        .onChange(of:c.setup.navigationPolicy) { _,_ in c.saveSetup() }
         .onChange(of:c.setup.current) { _,_ in c.saveSetup() }
         .onChange(of:c.setup.cloudStyle) { _,_ in c.saveSetup() }
         .onChange(of:c.setup.recognizer) { _,_ in c.saveSetup() }

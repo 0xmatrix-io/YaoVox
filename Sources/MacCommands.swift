@@ -68,7 +68,7 @@ enum MacAction: Equatable {
         "备忘录":"notes","備忘錄":"notes","记事本":"textedit","文本编辑":"textedit","文字編輯":"textedit",
         "计算器":"calculator","計算機":"calculator","日历":"calendar","日曆":"calendar","提醒事项":"reminders",
         "访达":"finder","訪達":"finder","微信":"wechat","浏览器":"safari","谷歌浏览器":"googlechrome",
-        "chrome":"googlechrome","系统设置":"systemsettings","系統設定":"systemsettings",
+        "chrome":"googlechrome","系统设置":"systemsettings","系统设定":"systemsettings","系統設定":"systemsettings",
         "音乐":"music","邮件":"mail","地图":"maps","照片":"photos","信息":"messages"
     ]
     static func match(_ name:String, in choices:[Destination]) -> Destination? {

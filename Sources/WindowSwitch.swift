@@ -60,7 +60,7 @@ extension ButtonCode {
         abs(frame.maxX - onScreen.maxX) <= 4 && abs(frame.maxY - onScreen.maxY) <= 4
     }
 
-    private static func normalFrame(_ window:AXUIElement) -> CGRect? {
+    static func normalFrame(_ window:AXUIElement) -> CGRect? {
         let attributes = [kAXRoleAttribute,kAXSubroleAttribute,kAXMinimizedAttribute,kAXModalAttribute,
                           kAXPositionAttribute,kAXSizeAttribute]
         var values:CFArray?
@@ -133,5 +133,51 @@ extension ButtonCode {
             try await Task.sleep(for:.milliseconds(45))
         }
         throw Notice("未能确认切换到目标窗口")
+    }
+}
+
+extension WindowSwitch {
+    /// OpenSkydive retains the original AX window. Native Computer Use can
+    /// finish in another window, so only that mode uses the final focus.
+    static func raiseAfterComputerUse(_ id:String,pinned:SkyTarget? = nil) async throws -> Bool {
+        guard AXIsProcessTrusted(), !id.isEmpty, id != Bundle.main.bundleIdentifier else { return false }
+        for attempt in 0..<18 {
+            try Task.checkCancellation()
+            try pinned?.validate()
+            if let pinned, pinned.app.bundleIdentifier != id { return false }
+            let matches = pinned.map { [$0.app] } ?? NSRunningApplication.runningApplications(withBundleIdentifier:id).filter { !$0.isTerminated && $0.activationPolicy == .regular }
+            guard matches.count <= 1 else { return false }
+            if let app = matches.first {
+                let root = AXUIElementCreateApplication(app.processIdentifier)
+                AXUIElementSetMessagingTimeout(root,0.18)
+                if app.isHidden { _ = app.unhide() }
+                if let pinned {
+                    AXUIElementSetAttributeValue(pinned.window,kAXMainAttribute as CFString,kCFBooleanTrue)
+                }
+                if !Desktop.foreground(app), attempt % 5 == 0 {
+                    _ = app.activate(options:[])
+                    AXUIElementSetAttributeValue(root,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
+                }
+                var target = pinned?.window ?? Desktop.element(root,kAXFocusedWindowAttribute) ?? Desktop.element(root,kAXMainWindowAttribute)
+                if target == nil, let windows = Desktop.get(root,kAXWindowsAttribute) as? [AXUIElement], windows.count == 1 {
+                    target = windows.first
+                }
+                var pid:pid_t = 0
+                if let target, AXUIElementGetPid(target,&pid) == .success, pid == app.processIdentifier {
+                    if (Desktop.get(target,kAXMinimizedAttribute) as? Bool) == true {
+                        AXUIElementSetAttributeValue(target,kAXMinimizedAttribute as CFString,kCFBooleanFalse)
+                    }
+                    AXUIElementSetAttributeValue(target,kAXMainAttribute as CFString,kCFBooleanTrue)
+                    AXUIElementPerformAction(target,kAXRaiseAction as CFString)
+                    try await Task.sleep(for:.milliseconds(85))
+                    if Desktop.foreground(app), let focused = Desktop.element(root,kAXFocusedWindowAttribute),
+                       CFEqual(target,focused), (Desktop.get(target,kAXMinimizedAttribute) as? Bool) != true,
+                       !app.isHidden { return true }
+                    continue
+                }
+            }
+            try await Task.sleep(for:.milliseconds(75))
+        }
+        return false
     }
 }

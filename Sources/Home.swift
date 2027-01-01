@@ -288,7 +288,13 @@ extension RemoteHome {
             VStack(spacing:10) {
                 example("character.cursor.ibeam",c.labelForAction(.center),"定位对话框 · 再按发送")
                 example("arrow.uturn.backward",c.labelForAction(.back),"清空草稿 · 15 秒内再按恢复")
-                example("power",c.labelForAction(.power),"按下后用语音说「点击搜索」")
+                HStack(spacing:10) {
+                    Image(systemName:"power").foregroundStyle(.blue).frame(width:21)
+                    Text(c.labelForAction(.power)).fontWeight(.medium)
+                    Spacer()
+                    Text(c.setup.navigationTitle).foregroundStyle(.secondary)
+                    Button("电脑操作…") { c.configure(computer:true) }.disabled(c.locked)
+                }
             }
             Divider()
             HStack {

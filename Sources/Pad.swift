@@ -12,7 +12,7 @@ extension ButtonCode {
         case .home: "显示控制器"
         case .menu: "选择窗口中的选项"
         case .tv: "鼠标导航"
-        case .power: "操作当前窗口"
+        case .power: "电脑操作"
         case .mic,.alternateMic: "按住听写或说口令"
         default: effect
         }

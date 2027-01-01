@@ -24,6 +24,15 @@ plutil -replace CFBundleIdentifier -string "$bundle" "$root/Info.plist"
 swift scripts/Icon.swift Assets/YaoVox.png .build/YaoVox.iconset
 iconutil -c icns .build/YaoVox.iconset -o "$root/Resources/YaoVox.icns"
 LOCAL_SIGN_ID="$signer" ./Extras/SenseVoice/install.sh "${dest:A}" "${stage:A}"
+if [[ -n "${YAO_SKY_STAGE:-}" ]]; then
+    cmp Extras/OpenSkydive/LICENSE.txt "$YAO_SKY_STAGE/scoped/LICENSE"
+    cp "$YAO_SKY_STAGE/openskydive" "$root/Helpers/openskydive"
+    cp Extras/OpenSkydive/LICENSE.txt "$root/Resources/OpenSkydive-MIT.txt"
+    codesign --force --timestamp=none --sign "$signer" "$root/Helpers/openskydive"
+elif [[ -f "$root/Helpers/openskydive" ]]; then
+    print -u2 "Choose a new output or supply YAO_SKY_STAGE to include OpenSkydive."
+    exit 1
+fi
 swiftc -swift-version 6 -target arm64-apple-macosx26.0 -parse-as-library -whole-module-optimization Sources/*.swift -o "$root/MacOS/YaoVox"
 codesign --force --timestamp=none --sign "$signer" --identifier "$bundle" "$dest"
 codesign --verify --deep --strict "$dest"

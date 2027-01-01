@@ -114,7 +114,284 @@ import Foundation
         precondition(raced == nil && b.string(forType:.string) == "simultaneous copy")
         print("PASS: private board restore with HTML and multiple items, new copy preserved, sensitive data skipped, changed focus refused")
     }
-    @MainActor static func testComputerUse() throws {
+    @MainActor static func testComputerUse() async throws {
+        var setup = RemoteSetup()
+        precondition(setup.computerMode == .local)
+        for mode in ComputerMode.allCases {
+            setup.computerMode = mode
+            let restored = try JSONDecoder().decode(RemoteSetup.self,from:JSONEncoder().encode(setup))
+            precondition(restored.computerMode == mode && restored.current == setup.current)
+        }
+        var unknown = try JSONSerialization.jsonObject(with:JSONEncoder().encode(setup)) as! [String:Any]
+        unknown["computerChoice"] = "removed"
+        let fallback = try JSONDecoder().decode(RemoteSetup.self,from:JSONSerialization.data(withJSONObject:unknown))
+        precondition(fallback.computerMode == .local)
+        precondition(WindowCommand.safeComputerTarget("搜索",spoken:"点一下右上角的搜索按钮"))
+        for label in ["删除","允许","支付","发送","暂停","停止任务","搜索然后点确定","send","Install"] {
+            precondition(!WindowCommand.safeComputerTarget(label,spoken:"点击" + label))
+        }
+        let request:CodexComputer.Object = ["threadId":"t","turnId":"v","serverName":"cua_repl","mode":"form",
+            "requestedSchema":["type":"object","properties":CodexComputer.Object()]]
+        func prompt(_ tool:String,_ risk:String = "low",app:String = "demo",turn:String = "v",server:String = "cua_repl") -> Bool {
+            var params = request
+            params["serverName"] = server
+            params["_meta"] = ["codex_approval_kind":"mcp_tool_call","connector_id":"computer-use",
+                               "riskLevel":risk,"tool_name":tool,"tool_params":["app":app]] as CodexComputer.Object
+            return CodexComputer.access(params,thread:"t",turn:turn,bundle:"demo",screen:false) == .window
+        }
+        precondition(prompt("get_app_state") && prompt("click"))
+        precondition(!prompt("get_app_state",turn:"stale") && !prompt("click",app:"other"))
+        precondition(!prompt("click","high") && !prompt("click",server:"external") && !prompt("type"))
+        let screen = CodexComputer(bundle:"demo",screen:true)
+        let window = CodexComputer(bundle:"demo")
+        precondition(screen.threadConfig.isEmpty && !window.threadConfig.isEmpty)
+        precondition(!screen.instructions.contains("Never list or switch apps") && window.instructions.contains("Never list or switch apps"))
+        for raw in ["打开系统设置。","打开系统设置，再找到蓝牙页面","切到微信看看左边有什么","请把这个页面向下滚动两次","下一页","聚焦输入框","显示按钮","概括两个窗口的区别"] {
+            let task = ScreenCommand(raw,choices:[])
+            precondition(task.words == raw && screen.userMessage(task.words) == raw)
+            if raw == "打开系统设置。" { precondition(task.launchBundle == "com.apple.systempreferences") }
+            else { precondition(task.launchBundle == nil) }
+        }
+        for action in ["get_app_state","click","scroll","click","press_key"] {
+            var params = request
+            params["_meta"] = ["codex_approval_kind":"mcp_tool_call","connector_id":"computer-use",
+                               "riskLevel":"low","tool_name":action,"tool_params":["app":"another.app"]] as CodexComputer.Object
+            precondition(CodexComputer.access(params,thread:"t",turn:"v",bundle:"demo",screen:true) == .application("another.app"))
+            precondition(CodexComputer.access(params,thread:"t",turn:"stale",bundle:"demo",screen:true) == nil)
+            precondition(CodexComputer.access(params,thread:"t",turn:"v",bundle:"demo",screen:false) == nil)
+        }
+        print("PASS: unmodified screen requests, native app hints, compound tasks, cross-app approvals, isolated window policy")
+        let multi = ScreenCommand("打开系统设置找到蓝牙页面。",choices:[])
+        precondition(multi.launchBundle == nil && multi.preferredBundle == "com.apple.systempreferences")
+        precondition(multi.foregroundTarget(lastUsed:nil) == "com.apple.systempreferences")
+        precondition(multi.foregroundTarget(lastUsed:"another.app") == "another.app")
+        precondition(!multi.needsDisplay && !ScreenCommand("打开系统设置，再找到蓝牙页面。",choices:[]).needsDisplay)
+        precondition(ScreenCommand("看看整个屏幕，有几个窗口？",choices:[]).needsDisplay)
+        precondition(ScreenCommand("点击右上角的放大镜",choices:[]).needsDisplay)
+        let stayBehind = ScreenCommand("请在后台打开备忘录",choices:[])
+        precondition(stayBehind.preferredBundle == "com.apple.Notes" && stayBehind.foregroundTarget(lastUsed:"com.apple.Notes") == nil)
+        let bluetooth = ScreenCommand("打开系统设置看到蓝牙页面。",choices:[])
+        precondition(bluetooth.preferredBundle == "com.apple.systempreferences" && !bluetooth.keepBackground)
+        let systemID = "com.apple.systempreferences"
+        for line in ["打开测试 ，打开系统设置 ，找到蓝牙页面。","打开打开系统设置找到蓝牙页面",
+                     "測試，打開系統設定，找到藍牙頁面。","请帮我打开系统设置，进入 Bluetooth 页面"] {
+            let command = ScreenCommand(line,choices:[])
+            precondition(command.words == line && command.preferredBundle == systemID && command.launchBundle == nil)
+            precondition(SkySettingsPane.request(command.skyWords,bundle:systemID) == .bluetooth)
+            precondition(screen.userMessage(command.words) == line)
+        }
+        for line in ["不要打开系统设置，找到蓝牙页面","打开系统设置，关闭蓝牙","打开系统设置，找到蓝牙设备",
+                     "打开备忘录，打开系统设置，找到蓝牙页面","打开系统设置，找到蓝牙页面并关闭"] {
+            let command = ScreenCommand(line,choices:[])
+            precondition(command.skyWords == line && SkySettingsPane.request(command.skyWords,bundle:systemID) == nil)
+        }
+        precondition(SkySettingsPane.request(bluetooth.words,bundle:"another.app") == nil)
+        let namedTest = Destination(name:"测试",kind:.application,path:"/Applications/Test.app")
+        let twoApps = "打开测试，打开系统设置"
+        precondition(ScreenCommand(twoApps,choices:[namedTest]).skyWords == twoApps)
+        precondition(SkySettingsPane.request("打开系统设置，找到 Wi-Fi 页面",bundle:systemID) == .wifi)
+        precondition(SkySettingsPane.request("打开系统设置，进入一般",bundle:systemID) == .general)
+        precondition(SkySettingsPane.bluetooth.matches("藍牙") && !SkySettingsPane.bluetooth.matches("小米蓝牙语音遥控器"))
+        print("PASS: speech restart, untouched original, multilingual Settings navigation, exclusions for device names, toggles and other apps")
+        func local(_ line:String,_ origin:String? = "demo.app") -> LocalNavigation.Action? {
+            LocalNavigation.plan(ScreenCommand(line,choices:[]),origin:origin)?.action
+        }
+        precondition(local("打开系统设置 ，打开蓝牙页面。",nil) == .settings(.bluetooth))
+        precondition(local("打开测试 ，打开系统设置 ，找到蓝牙页面。") == .settings(.bluetooth))
+        precondition(local("请你帮我打开系统设置，然后找到蓝牙页面。") == .settings(.bluetooth))
+        precondition(local("打开蓝牙设置") == .settings(.bluetooth))
+        precondition(local("打开系统设置。",nil) == .application)
+        precondition(local("打开下载文件夹") == .folder(.downloadsDirectory))
+        precondition(local("打开系统设置，找到 Wi-Fi 页面") == .settings(.wifi))
+        precondition(local("打開系統設定，進入一般") == .settings(.general))
+        precondition(local("請點擊搜尋按鈕") == .button("搜索"))
+        precondition(local("点一下搜索") == .button("搜索"))
+        precondition(local("点击搜索",nil) == nil && local("点击搜索","com.apple.Terminal") == nil)
+        for line in ["点击右上角的搜索按钮","帮我看看哪个设备连上了","打开系统设置，看看已连接的蓝牙设备",
+                     "打开系统设置，再点搜索","不要打开系统设置","打开蓝牙","关闭蓝牙","删除文件",
+                     "点击发送","点击搜索，然后删除","点第二个搜索","打开系统设置，找到蓝牙页面并关闭蓝牙"] {
+            precondition(local(line) == nil,line)
+        }
+        precondition(!WindowCommand.safeComputerTarget("帮助",spoken:"点击帮助然后点击发送",multipleSteps:true))
+        var auto = try JSONDecoder().decode(RemoteSetup.self,from:Data(#"{"selected":{"name":"a","transport":"b","vendor":0,"product":0,"identifier":"x"},"profiles":{},"dictionary":"","computerChoice":"skydive"}"#.utf8))
+        precondition(auto.prefersLocal)
+        auto.localFirst = false
+        auto = try JSONDecoder().decode(RemoteSetup.self,from:JSONEncoder().encode(auto))
+        precondition(!auto.prefersLocal && auto.computerMode == .skydive)
+        auto.localFirst = true
+        auto.computerMode = .codex
+        precondition(!auto.prefersLocal)
+        let arming = LiveSession()
+        arming.prepareComputer(.skydive,localFirst:true)
+        precondition(arming.prepared == nil)
+        print("PASS: local navigation, app and pane targets, complex fallback, no eager Codex, permissions and profile migration")
+        func scope(_ tool:String, app:String = "demo.app", risk:String = "low", persist:[String] = ["session","always"]) -> CodexComputer.Access? {
+            var params = request
+            params["_meta"] = ["codex_approval_kind":"mcp_tool_call","connector_id":"computer-use","persist":persist,
+                               "riskLevel":risk,"tool_name":tool,"tool_params":["app":app]] as CodexComputer.Object
+            return CodexComputer.access(params,thread:"t",turn:"v",bundle:"demo",screen:true)
+        }
+        precondition(scope("click") == .navigation("demo.app") && scope("scroll") == .navigation("demo.app"))
+        precondition(scope("get_app_state") == .navigation("demo.app"))
+        precondition(scope("get_app_state",persist:["session"]) == .application("demo.app"))
+        precondition(scope("type") == .application("demo.app") && scope("click",risk:"high") == nil)
+        precondition(scope("paste") == .application("demo.app") && scope("click",app:"Notes") == .application("Notes"))
+        let app = NavigationConsent.App(bundle:"demo.app",path:"/Applications/Demo.app")
+        let now = ContinuousClock.now
+        var consent = NavigationConsent()
+        consent.offered = app
+        consent.begin("enter",now:now)
+        precondition(!consent.release("different",now:now.advanced(by:.seconds(1))))
+        precondition(consent.release("enter",now:now.advanced(by:.milliseconds(950))))
+        precondition(!consent.permits(app,now:now.advanced(by:.seconds(2))))
+        consent.begin("enter",now:now)
+        precondition(consent.release("enter",now:now.advanced(by:.seconds(1))))
+        consent.endPrompt()
+        precondition(consent.permits(app,now:now.advanced(by:.seconds(600))))
+        precondition(!consent.permits(app,now:now.advanced(by:.seconds(601))))
+        precondition(!consent.permits(.init(bundle:"other",path:app.path)) && !consent.permits(.init(bundle:app.bundle,path:"/copy")))
+        let testRemote = Controller(saved:false)
+        testRemote.simpleStart(); testRemote.changeMode(1); testRemote.remote.exclusive = true
+        testRemote.live.codexActive = true; testRemote.live.codexWaiting = true
+        testRemote.live.navigationConsent.offered = app
+        testRemote.physical(.center,slot:ButtonCode.center.slot,name:"中键",down:true)
+        precondition(testRemote.live.codexWaiting && !testRemote.live.codexAllowed)
+        testRemote.physical(.center,slot:ButtonCode.center.slot,name:"中键",down:false)
+        precondition(testRemote.live.codexAllowed && !testRemote.live.codexWaiting && !testRemote.live.navigationConsent.permits(app))
+        testRemote.live.navigationConsent = consent; testRemote.live.stop()
+        precondition(!testRemote.live.navigationConsent.permits(app))
+        print("PASS: no Bluetooth screenshot, full compound instruction, foreground target, press/release, temporary navigation scope and expiry")
+        var asks = [CodexComputer.Access]()
+        let fresh = CodexComputer(screen:true,permission:{ access in asks.append(access);return true })
+        for access:CodexComputer.Access in [.navigation("a"),.application("a"),.navigation("a"),.application("b")] {
+            let allowed = try await fresh.handle(access,click:false)
+            precondition(allowed)
+        }
+        precondition(asks == [.navigation("a"),.application("b")])
+        asks.removeAll()
+        let remembered = CodexComputer(screen:true,permission:{ access in asks.append(access);return true })
+        remembered.reuseNavigation = { $0 == "a" }
+        for access:CodexComputer.Access in [.navigation("a"),.navigation("a"),.application("a"),.navigation("b"),.screenshot] {
+            let allowed = try await remembered.handle(access,click:false)
+            precondition(allowed)
+        }
+        precondition(asks == [.application("a"),.navigation("b"),.screenshot])
+        print("PASS: one prompt per app per task, remembered navigation cannot authorize typing, screenshots or other apps")
+        let settingsID = "com.apple.systempreferences"
+        guard let settings = NavigationConsent.App.installed(settingsID) else { throw Notice("未找到系统设置") }
+        var permissions = RemoteSetup()
+        precondition(permissions.allowedApps.isEmpty && permissions.navigationPolicy == .always)
+        precondition(!permissions.allowsNavigation(settingsID,mode:.local))
+        for mode in [ComputerMode.display,.codex,.skydive] {
+            permissions.computerMode = mode
+            permissions = try JSONDecoder().decode(RemoteSetup.self,from:JSONEncoder().encode(permissions))
+            precondition(permissions.allowsNavigation(settingsID,mode:mode))
+            precondition(permissions.allowsNavigation("com.apple.finder",mode:mode))
+            precondition(!permissions.allowsNavigation("com.apple.Terminal",mode:mode))
+            precondition(!permissions.allowsNavigation("invalid",mode:mode))
+        }
+        let older = try JSONDecoder().decode(RemoteSetup.self,from:Data(#"{"selected":{"name":"a","transport":"b","vendor":0,"product":0,"identifier":"x"},"profiles":{},"dictionary":"","computerChoice":"display"}"#.utf8))
+        precondition(older.navigationPolicy == .always && older.allowsNavigation(settingsID,mode:.display))
+        var malformed = try JSONSerialization.jsonObject(with:JSONEncoder().encode(older)) as! [String:Any]
+        malformed["navigationChoice"] = "unsupported"
+        let failClosed = try JSONDecoder().decode(RemoteSetup.self,from:JSONSerialization.data(withJSONObject:malformed))
+        precondition(failClosed.navigationPolicy == .ask && !failClosed.allowsNavigation(settingsID,mode:.display))
+        let global = CodexComputer(screen:true,permission:{ asks.append($0); return false })
+        global.reuseNavigation = { older.allowsNavigation($0,mode:.display) }
+        asks.removeAll()
+        for id in [settingsID,"com.apple.finder",settingsID] {
+            let ok = try await global.handle(.navigation(id),click:true)
+            precondition(ok && asks.isEmpty)
+        }
+        for access in [CodexComputer.Access.application(settingsID),.screenshot,.nativePrompt("one-off"),.navigation("com.apple.Terminal")] {
+            let ok = try await global.handle(access,click:false)
+            precondition(!ok && asks.last == access)
+        }
+        print("PASS: global default for both engines and old profiles, cross-app navigation, one-off prompts preserved")
+        permissions.computerMode = .display
+        permissions.navigationPolicy = .custom
+        permissions.setNavigation(settings,enabled:true)
+        permissions = try JSONDecoder().decode(RemoteSetup.self,from:JSONEncoder().encode(permissions))
+        precondition(permissions.allowsNavigation(settingsID,mode:.display))
+        precondition(!permissions.allowsNavigation("com.apple.finder",mode:.display))
+        precondition(NavigationConsent.App.installed("com.apple.Terminal") == nil)
+        precondition(!permissions.allowsNavigation(settingsID,mode:.skydive))
+        permissions.computerMode = .skydive
+        precondition(permissions.allowsNavigation(settingsID,mode:.skydive))
+        permissions.navigationPolicy = .ask
+        permissions = try JSONDecoder().decode(RemoteSetup.self,from:JSONEncoder().encode(permissions))
+        precondition(!permissions.allowsNavigation(settingsID,mode:.skydive))
+        permissions.computerMode = .display
+        precondition(!permissions.allowsNavigation(settingsID,mode:.display))
+        permissions.navigationPolicy = .custom
+        precondition(permissions.allowsNavigation(settingsID,mode:.display))
+        permissions.computerMode = .skydive
+        permissions.setNavigation(settings,enabled:false)
+        precondition(!permissions.allowsNavigation(settingsID,mode:.skydive))
+        permissions.computerMode = .display
+        precondition(!permissions.allowsNavigation(settingsID,mode:.display))
+        permissions.setNavigation(.init(bundle:settingsID,path:"/copy.app"),enabled:true)
+        precondition(!permissions.allowsNavigation(settingsID,mode:.display))
+        permissions.setNavigation(settings,enabled:true)
+        permissions.setNavigation(settings,enabled:false)
+        let revoked = try JSONDecoder().decode(RemoteSetup.self,from:JSONEncoder().encode(permissions))
+        precondition(revoked.allowedApps.isEmpty)
+        asks.removeAll()
+        let single = CodexComputer(bundle:settingsID,permission:{ asks.append($0); return true })
+        single.reuseNavigation = { $0 == settingsID }
+        let automatic = try await single.handle(.window,click:false,rememberableWindow:true)
+        precondition(automatic && asks.isEmpty)
+        let oneTime = try await single.handle(.window,click:true)
+        precondition(oneTime && asks == [.window])
+        do { _ = try await single.handle(.window,click:true,rememberableWindow:true); preconditionFailure() }
+        catch is Notice {}
+        let pending = LiveSession()
+        pending.codexActive = true
+        let firstPrompt = pending.beginApproval()
+        pending.answerApproval(firstPrompt,allow:false)
+        precondition(!pending.codexAllowed && !pending.codexWaiting)
+        let secondPrompt = pending.beginApproval()
+        pending.answerApproval(firstPrompt,allow:true)
+        precondition(!pending.codexAllowed && pending.codexWaiting)
+        pending.answerApproval(secondPrompt,allow:true)
+        precondition(pending.codexAllowed && !pending.codexWaiting)
+        let lastPrompt = pending.beginApproval()
+        pending.stop()
+        pending.answerApproval(lastPrompt,allow:true)
+        precondition(!pending.codexAllowed)
+        print("PASS: shared custom list, revocation, ask mode, path validation, and isolation of stale prompts")
+        var skyParams = request
+        skyParams["serverName"] = CodexComputer.skyServer
+        skyParams["_meta"] = ["codex_approval_kind":"mcp_tool_call","tool_name":"click"]
+        precondition(CodexComputer.skyRequest(skyParams,thread:"t",turn:"v"))
+        precondition(!CodexComputer.skyRequest(skyParams,thread:"t",turn:"stale"))
+        skyParams["_meta"] = ["codex_approval_kind":"mcp_tool_call","tool_name":"type"]
+        precondition(!CodexComputer.skyRequest(skyParams,thread:"t",turn:"v"))
+        precondition(CodexComputer(screen:true,sky:true).instructions.contains("OpenSkydive"))
+        let binding = SkyWindow(bundle:"test.app",pid:57,launch:Date(timeIntervalSince1970:67890),
+                                frame:CGRect(x:25,y:75,width:600,height:450),identifier:"original",title:nil)
+        let restored = try JSONDecoder().decode(SkyWindow.self,from:JSONEncoder().encode(binding))
+        precondition(restored == binding && restored.resolve(in:[]) == nil)
+        precondition((try? JSONDecoder().decode(SkyWindow.self,from:Data("test.app".utf8))) == nil)
+        precondition(CodexComputer(screen:true,sky:true).instructions.contains("pinned target window"))
+        let switching = Controller(saved:false)
+        switching.simpleStart(); switching.changeMode(1)
+        switching.setup.computerMode = .skydive
+        switching.live.origin = -1; switching.live.codexActive = true
+        switching.busy = true; switching.updateForeground()
+        precondition(!switching.live.switched && switching.live.codexActive && switching.busy)
+        switching.setup.computerMode = .codex
+        switching.updateForeground()
+        precondition(!switching.live.codexActive && !switching.busy)
+        print("PASS: OpenSkydive background continuity, explicit stay-behind, closed targets, and native window isolation")
+        precondition(!ComputerMode.local.flexible && !ComputerMode.codex.flexible && ComputerMode.display.flexible && ComputerMode.skydive.flexible)
+        let session = LiveSession()
+        session.prepareComputer(.local,localFirst:false)
+        precondition(session.prepared == nil)
+        session.codexActive = true; session.codexWaiting = true; session.codexAllowed = true
+        session.stop()
+        precondition(!session.codexActive && !session.codexWaiting && !session.codexAllowed)
+        print("PASS: opt-in native Computer Use, saved scopes, app and turn approval checks, sensitive targets, cancellation")
         precondition(WindowCommand.parse("请帮我点击当前窗口右上角的导出按钮。") == .press("导出"))
         precondition(WindowCommand.parse("點擊這個窗口的搜尋按鈕") == .press("搜寻"))
         precondition(WindowCommand.parse("打开访达的下载文件夹") == .open("下载文件夹"))
@@ -397,7 +674,7 @@ import Foundation
         print("PASS: 13 synthetic key pairs / neutral testing / screen events excluded")
         testWindows()
         try testSpeechEditing()
-        try testComputerUse()
+        try await testComputerUse()
         precondition(MacAction.parse("打开备忘录。") == .open("备忘录。"))
         precondition(MacAction.parse("听写，打开备忘录。") == .type("打开备忘录。"))
         precondition(MacAction.parse("请告诉我怎么打开备忘录。") == .type("请告诉我怎么打开备忘录。"))
