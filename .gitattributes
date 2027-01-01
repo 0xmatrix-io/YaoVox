@@ -1,0 +1,4 @@
+* text=auto
+*.png binary
+LICENSE -whitespace
+Extras/SenseVoice/*.txt -whitespace

@@ -1,0 +1,9 @@
+SenseVoiceSmall by FunAudioLLM / FunASR, Alibaba Group
+https://huggingface.co/FunAudioLLM/SenseVoiceSmall
+License in SenseVoice-License.txt
+INT8 ONNX conversion from csukuangfj with original vocabulary
+https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/2365baeacb507f821a0c8120fcee3d484dba7a07
+sherpa-onnx 2.0.4 (macOS ARM64, shared-no-tts-lib), ONNX Runtime 1.28.2
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4
+Archive SHA256 2862e2cbd00c5a94e1a939b48f56b9d15f3a7361535e63deb92937d1928539b5
+The model files are unmodified. Only renamed in the app bundle.
