@@ -493,7 +493,7 @@ import OSLog
 
     private func connect() async throws {
         try start()
-        _ = try await request("initialize",["clientInfo":["name":"yaovox","title":"YaoVox","version":"0.11.1"],
+        _ = try await request("initialize",["clientInfo":["name":"yaovox","title":"YaoVox","version":"0.12.0"],
                                              "capabilities":["experimentalApi":true]])
         try write(["method":"initialized"])
         let auth = try await request("account/read",["refreshToken":false])

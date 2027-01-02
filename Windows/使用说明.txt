@@ -1,4 +1,4 @@
-遥声 YaoVox 0.11.0  •  Windows x64 预览版
+遥声 YaoVox 0.12.0  •  Windows x64 预览版
 
 把 ZIP 完整解压到自己的文件夹，双击 YaoVox.exe。不要只复制 EXE。
 支持 Windows 10 2004（19041）及以上 x64，建议 Windows 11。

@@ -41,7 +41,7 @@ internal sealed partial class Window : Form
         StartPosition=FormStartPosition.CenterScreen;
         var headline=Label("遥声  /  YaoVox",18,true);
         headline.Location=new Point(25,18);
-        var version=Label("WINDOWS     0.11.0     •     预览版",9);
+        var version=Label("WINDOWS     0.12.0     •     预览版",9);
         version.Location=new Point(440,31);
         var tabs=new TabControl{Location=new Point(24,78),Size=new Size(644,469),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Bottom,Padding=new Point(20,7)};
         status.Location=new Point(24,561);

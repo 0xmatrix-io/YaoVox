@@ -31,10 +31,10 @@
 
 | 平台 | 安装包 | 功能范围 |
 | --- | --- | --- |
-| Mac · Apple 芯片，macOS 26+ | `arm64.dmg` | 听写、按键方案、窗口与应用控制。下文的连续操作和 MCP 以 `main` 源码为准。 |
+| Mac · Apple 芯片，macOS 26+ | `arm64.dmg` | 听写、按键方案、窗口切换、连续语音操作和 YaoVox Native MCP。 |
 | Windows 10 2004+ · x64 预览版 | `win-x64.zip` | 解压后运行 `YaoVox.exe`，支持听写、按键方案和确认发送。[Windows 设置](docs/guide.md#windows-x64-预览版) |
 
-> 下载页的 Mac 0.11.1 和 Windows 0.11.0 安装包早于这次源码更新。要试用最新的 Mac 连续操作和 YaoVox Native，请先[从源码构建](docs/build.md)。
+> 从 0.12.0 起，Mac 安装包包含连续语音操作和 YaoVox Native。MCP 默认关闭，按需在「电脑操作」中启用。Windows 预览版暂不支持这两项功能。
 
 ### 在 Mac 上开始听写
 

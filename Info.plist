@@ -5,8 +5,8 @@
 <key>CFBundleDisplayName</key><string>YaoVox</string>
 <key>CFBundleName</key><string>YaoVox</string>
 <key>CFBundleExecutable</key><string>YaoVox</string>
-<key>CFBundleShortVersionString</key><string>0.11.1</string>
-<key>CFBundleVersion</key><string>41</string>
+<key>CFBundleShortVersionString</key><string>0.12.0</string>
+<key>CFBundleVersion</key><string>42</string>
 <key>CFBundleIconFile</key><string>YaoVox.icns</string>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2027 YaoVox contributors. GPL-3.0-only.</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -16,6 +16,6 @@
 <key>NSBluetoothPeripheralUsageDescription</key><string>通过蓝牙读取遥控器语音。</string>
 <key>NSMicrophoneUsageDescription</key><string>按语音输入键或点击 Mac 麦克风时，按设置使用系统输入设备。</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>通过系统本机中文模型将录音转换成待确认的草稿。</string>
-<key>NSScreenCaptureUsageDescription</key><string>仅当你选用 Codex 当前屏幕并确认时，截取目标显示器的画面供本次操作使用。</string>
+<key>NSScreenCaptureUsageDescription</key><string>启用本机看屏时读取当前窗口。选用 Codex 当前屏幕时，整屏截图经确认后才会交给 Codex。</string>
 <key>NSInputMonitoringUsageDescription</key><string>只接管选定遥控器的按键，用于自定义快捷键和语音输入。</string>
 </dict></plist>
