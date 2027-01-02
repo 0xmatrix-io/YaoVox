@@ -5,6 +5,7 @@
 
 <p align="center">
   <a href="https://github.com/0xmatrix-io/YaoVox/releases/latest">下载安装包</a> ·
+  <a href="https://0xmatrix-io.github.io/YaoVox/">项目官网</a> ·
   <a href="docs/guide.md">使用指南</a> ·
   <a href="docs/commands.md">语音操作</a> ·
   <a href="docs/mcp.md">MCP 接入</a> ·
@@ -14,6 +15,14 @@
 **按住话筒说话，松开就把文字写到光标所在的位置。** 想操作 Mac，先按一下电源键再说。用 Codex、Claude 或其他 Agent 时，在当前会话里说出任务，检查草稿后按中键提交。
 
 <p align="center"><img src="docs/keymap.png" width="850" alt="遥声的键位方案，可分别设置单击、双击、长按和应用专属动作"></p>
+
+## 看看实际操作
+
+[播放 41 秒操作对比](https://0xmatrix-io.github.io/YaoVox/#demo) · [查看测试条件与数据](docs/benchmark.md) · [五行键盘截图](docs/media/shortcut.png)
+
+<p align="center"><img src="docs/media/voice.gif" width="760" alt="顶部胶囊显示测试文字。周五改成周六，划掉旧词和改口指令，最终只保留修改后的草稿。"></p>
+
+浮窗录制使用测试转写文本，展示实时字幕、删除线和最终稿。实际识别结果取决于所用语音服务。
 
 ## 从一句话开始
 
