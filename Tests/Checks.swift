@@ -732,6 +732,18 @@ import Foundation
         }
         precondition(SpokenRevision.apply("预算14，编号4。这个4改成S") == "预算14，编号S。")
         precondition(SpokenRevision.apply("周五开会。把刚才的周五改成周六") == "周六开会。")
+        let correction = "你把我前面这个选词改动改成选词改写。"
+        let draft = "这一段讲的是选词改动。"
+        let expected = "这一段讲的是选词改写。"
+        for sentence in [draft + correction, draft + "我要把前面那个选词改动给改了。" + correction] {
+            precondition(DictationRoute.smart(original:sentence,edited:sentence) == .type(expected))
+        }
+        let repeated = "选词改动和选词改动。" + correction
+        precondition(SpokenRevision.apply(repeated) == repeated)
+        precondition(SpokenRevision.apply(correction) == nil)
+        precondition(DictationRoute.smart(original:"原样输入，" + draft + correction,edited:"不应生效") == nil)
+        precondition(SpokenRevision.apply("周五开会。请帮我把前面这个周五改成周六。") == "周六开会。")
+        print("PASS: spoken phrase revision, repeated preamble, ambiguity and literal mode")
         let ambiguous = "4 和 4。这个4改成S"
         precondition(SpokenRevision.apply(ambiguous) == ambiguous)
         precondition(SpokenRevision.apply("把这个按钮改成蓝色") == nil)

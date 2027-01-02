@@ -8,9 +8,10 @@ enum SpokenRevision {
         guard raw.count <= 12000 else {return nil}
         let token = #"(?:[「“"]([^「」“”"\n]{1,32})[」”"]|([\p{L}\p{N}_.-]{1,14}))"#
         let separator = #"[\s，,。！？!、；;…]*"#
-        let cue = #"(?:这个|這個|刚才那个|刚才的|剛才的|前面那个|前面的)"#
+        let cue = #"(?:这个|這個|刚才那个|刚才的|剛才的|前面那个|前面这个|前面這個|前面那個|前面的)"#
         let verb = #"(?:是)?(?:要)?(?:改成|改为|改為|换成|換成)"#
-        let forward = #"(?:把|将|將)?"# + cue + #"\s*"# + token + #"\s*"# + verb + #"\s*"# + token
+        let lead = #"(?:请你|請你|请|請|你)?(?:帮我|幫我)?(?:把|将|將)\s*(?:我(?:说的|說的)?)?\s*"#
+        let forward = "(?:" + lead + ")?" + cue + #"\s*"# + token + #"\s*"# + verb + #"\s*"# + token
         let reverse = cue + #"\s*"# + verb + #"\s*"# + token + #"[\s，,。；;…]+"# + cue + #"\s*"# + token
         for (pattern,reversed) in [(reverse,true),(forward,false)] {
             guard let regex = try? NSRegularExpression(pattern:pattern + separator + "$"),
@@ -26,6 +27,15 @@ enum SpokenRevision {
             let cueText = raw[scope]
             guard (old.count == 1 && new.count == 1) || cueText.contains("刚才") ||
                 cueText.contains("剛才") || cueText.contains("前面") || match.range(at:reversed ? 3 : 1).location != NSNotFound else {return nil}
+            // Drop a preceding false start only if it names the very same term.
+            // Keep the original recording intact when the actual target is ambiguous.
+            if !reversed && cueText.contains("前面") {
+                let redo = #"(?<![^，,。！？!?])\s*(?:我(?:想|要|想要))?把"# + cue + #"\s*"# +
+                    NSRegularExpression.escapedPattern(for:old) + #"\s*(?:给|給)?改了"# + separator + "$"
+                if let start = base.range(of:redo,options:.regularExpression) {
+                    base.removeSubrange(start)
+                }
+            }
             let aliases = ["零":"0","一":"1","二":"2","三":"3","四":"4","五":"5","六":"6","七":"7","八":"8","九":"9"]
             let digit = aliases[old] ?? old
             let candidates = Set([old,digit] + aliases.filter { $0.value == digit }.map(\.key))
