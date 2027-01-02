@@ -15,8 +15,8 @@
 ## 接入客户端
 
 - Codex 可用 `codex mcp add yaovox -- "/Applications/YaoVox.app/Contents/MacOS/YaoVox" --mcp` 注册。请按实际位置替换路径。
-- Telior Agent 在「扩展 → MCP 服务 → 添加 MCP」选择本地命令，填写名称 `yaovox`，启动命令填上面可执行文件的完整路径和 `--mcp` 参数。保存并探测工具。
-- 其他支持 stdio 的客户端可从复制的配置中读取 `command` 和 `args`。移动应用后请更新路径。升级后如仍运行上一版本的 stdio 进程，请在客户端重新连接该服务。
+- Claude 或其他 Agent 若支持本地 stdio 服务，可在 MCP 配置中添加 `yaovox`，使用遥声复制出的可执行文件路径和 `--mcp` 参数。保存并重新连接后检查工具列表。
+- 移动应用后请更新路径。升级后如仍运行上一版本的 stdio 进程，请在客户端重新连接该服务。
 
 若遥声安装在「应用程序」目录，使用 `mcpServers` 格式的客户端可以参考下面的配置。其他安装位置以遥声复制出的路径为准。
 

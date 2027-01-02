@@ -27,7 +27,7 @@ struct AgentAccessSettings:View {
                     c.saveSetup()
                 })).labelsHidden().toggleStyle(.switch)
             }
-            Text("在 Codex 或 Telior Agent 按住话筒，松开写入当前对话，\(c.confirmKeyName)发送。")
+            Text("在 Codex、Claude 或其他 Agent 中按住话筒，松开写入当前对话，\(c.confirmKeyName)发送。未自动聚焦时，请先点击输入框。")
                 .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             HStack {
                 Label("遥声原生控制 · MCP",systemImage:"point.3.connected.trianglepath.dotted").font(.headline)
