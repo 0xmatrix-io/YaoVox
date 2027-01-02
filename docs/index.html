@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#faf9f6" />
+    <title>YaoVox 遥声 · 蓝牙遥控器，也能听写和操作电脑</title>
+    <meta
+      name="description"
+      content="按住话筒说话，松开写进光标所在的位置。遥声让蓝牙遥控器支持中文听写、语音改词、自定义快捷键和 Mac 原生操作。免费开源，支持 macOS 和 Windows。"
+    />
+    <link rel="icon" href="icon.png" />
+    <link rel="canonical" href="https://0xmatrix-io.github.io/YaoVox/" />
+    <meta property="og:url" content="https://0xmatrix-io.github.io/YaoVox/" />
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:description"
+      content="用蓝牙遥控器听写、修改草稿、操作电脑，也能在当前会话里给 Agent 下指令。"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta property="og:title" content="YaoVox 遥声 · 按住说话，松开就写好。" />
+    <meta property="og:image" content="https://0xmatrix-io.github.io/YaoVox/media/cover.png" />
+    <link rel="stylesheet" href="site.css" />
+    <script src="site.js" defer></script>
+  </head>
+  <body id="top">
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      style="position: absolute; width: 0; height: 0"
+      aria-hidden="true"
+    >
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6" /></symbol>
+      <symbol id="undo" viewBox="0 0 24 24"><path d="M4 4v6h6m-6 0a8.5 8.5 0 1 1 1 7" /></symbol>
+      <symbol id="pause" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" />
+        <path d="M10 9v6m4-6v6" />
+      </symbol>
+      <symbol id="play" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" />
+        <path fill="currentColor" stroke="none" d="M9 7.7v8.6l7-4.3z" />
+      </symbol>
+      <symbol id="apple" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          stroke="none"
+          d="M17.3 12.8c0-2.8 2.3-4.1 2.4-4.2-1.3-1.9-3.3-2.2-4-2.2-1.7-.2-3.3 1-4.1 1-.9 0-2.2-1-3.6-1C6.1 6.5 4.2 7.6 3.2 9.4c-2.1 3.7-.5 9.1 1.5 12 .9 1.3 2 2.5 3.3 2.4 1.3 0 1.9-.8 3.7-.8 1.7 0 2.2.8 3.7.8 1.5 0 2.5-1.4 3.4-2.7 1.1-1.6 1.5-3.2 1.6-3.3-.1 0-3.1-1.2-3.1-5M14.6 4.6c.8-1 1.4-2.4 1.2-3.9-1.2.1-2.7.8-3.6 1.8-.8.9-1.5 2.3-1.3 3.7 1.4.1 2.8-.6 3.7-1.6"
+        />
+      </symbol>
+      <symbol id="windows" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          stroke="none"
+          d="M2 2h9.2v9.2H2zm10.8 0H22v9.2h-9.2zM2 12.8h9.2V22H2zm10.8 0H22V22h-9.2z"
+        />
+      </symbol>
+      <symbol id="mic" viewBox="0 0 24 24">
+        <rect x="9" y="2" width="6" height="13" rx="3" />
+        <path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6" />
+      </symbol>
+      <symbol id="signal" viewBox="0 0 24 24"><path d="M3 10v4m4-9v14m5-17v20m5-16v12m4-8v4" /></symbol>
+    </svg>
+    <header class="wrap mast">
+      <a class="brand" href="#top"
+        ><img src="icon.png" width="48" height="48" alt="" />YaoVox <span>遥声</span></a
+      >
+      <nav aria-label="主导航">
+        <a href="#voice">听写</a><a href="#keys">键位</a><a href="#demo">实测</a
+        ><a href="https://github.com/0xmatrix-io/YaoVox/blob/main/docs/guide.md">使用指南</a>
+      </nav>
+      <a class="github" href="https://github.com/0xmatrix-io/YaoVox"
+        >GitHub <svg><use href="#arrow" /></svg
+      ></a>
+    </header>
+    <main>
+      <section class="hero wrap">
+        <div class="hero-copy">
+          <a href="https://github.com/0xmatrix-io/YaoVox/releases/tag/v0.12.0" class="meta"
+            ><i></i> v0.12.0 <span></span> 免费开源</a
+          >
+          <h1>按住说话，<br /><em>松开就写好。</em></h1>
+          <p>用蓝牙遥控器听写、改词、切换窗口。<br />也能把任务交给 Codex、Claude 或其他 Agent。</p>
+          <div class="downloads" id="download">
+            <a
+              class="primary"
+              href="https://github.com/0xmatrix-io/YaoVox/releases/download/v0.12.0/YaoVox-0.12.0-arm64.dmg"
+              ><svg><use href="#apple" /></svg>下载 Mac 版</a
+            >
+            <a
+              class="secondary"
+              href="https://github.com/0xmatrix-io/YaoVox/releases/download/v0.12.0/YaoVox-0.12.0-win-x64.zip"
+              ><svg><use href="#windows" /></svg>Windows 预览版</a
+            >
+          </div>
+          <p class="requires">Apple 芯片 · macOS 26+　 /　Windows 10 2004+ · x64</p>
+          <a class="watch link" href="#demo"
+            ><svg><use href="#play" /></svg>看 41 秒操作实测</a
+          >
+        </div>
+        <div class="scene" aria-label="可点击的遥控器演示">
+          <div class="art">
+            <div class="sun"><div class="wave"></div></div>
+            <div class="controller">
+              <div class="pair">
+                <button data-action="power" aria-label="演示电脑操作">
+                  <svg viewBox="0 0 24 24"><path d="M7.5 5a8 8 0 1 0 9 0M12 2v10" /></svg>
+                </button>
+                <button data-action="mic" aria-label="演示听写">
+                  <svg><use href="#mic" /></svg>
+                </button>
+              </div>
+              <div class="ring">
+                <button title="切换到上一个窗口" data-action="left" aria-label="上一个窗口"></button
+                ><button data-action="right" aria-label="下一个窗口"></button
+                ><button data-action="up" aria-label="上一项"></button
+                ><button data-action="down" aria-label="下一项"></button
+                ><button data-action="enter" aria-label="查看确认键快捷键"></button>
+              </div>
+              <div class="pairs">
+                <button data-action="back" aria-label="返回">
+                  <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" /></svg></button
+                ><button data-action="plus" aria-label="音量加">
+                  <svg viewBox="0 0 24 24"><path d="M4 12h16M12 4v16" /></svg>
+                </button>
+                <button data-action="home" aria-label="主页">
+                  <svg viewBox="0 0 24 24"><path d="m3 11 9-8 9 8m-16-2v11h5v-6h4v6h5V9" /></svg></button
+                ><button data-action="minus" aria-label="音量减">
+                  <svg viewBox="0 0 24 24"><path d="M4 12h16" /></svg>
+                </button>
+                <button data-action="menu" aria-label="菜单">
+                  <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+                </button>
+                <button data-action="tv" aria-label="指针模式"><span>TV</span></button>
+              </div>
+              <div class="brandmark">YaoVox</div>
+            </div>
+            <div class="hint">
+              <svg viewBox="0 0 90 45"><path d="M87 29Q39 53 4 6m1 13L4 6l14 1" /></svg>点按试试
+            </div>
+            <div class="bubble" aria-live="polite">
+              <span
+                ><svg><use href="#signal" /></svg
+              ></span>
+              <div>周<del>五</del><mark>六</mark>我们约个会议。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="paper">
+        <section id="voice" class="wrap block">
+          <div class="voice-heading">
+            <div>
+              <div class="kicker">01　Mac 语音听写</div>
+              <h2 id="voice-title">说到一半，随时改口。</h2>
+            </div>
+            <div class="switch" role="group" aria-label="选择语音改词演示">
+              <button data-voice="live" aria-pressed="true">边说边改</button>
+              <button data-voice="draft" aria-pressed="false">改已有草稿</button>
+            </div>
+          </div>
+          <div id="live">
+            <p class="intro">「周五我们约个会议。<span>把前面这个周五改成周六。」</span></p>
+            <div class="voice-demo">
+              <video
+                id="capsule"
+                src="media/voice.mp4"
+                poster="media/revision.png"
+                muted
+                playsinline
+                preload="none"
+                aria-label="顶部浮窗从实时显示听写到标记改词并显示最终稿"
+              ></video>
+              <button id="replay" class="mini">
+                <svg><use href="#play" /></svg><span>播放演示</span>
+              </button>
+            </div>
+            <div class="caption">顶部浮窗实录 · 使用测试转写文字演示</div>
+          </div>
+          <div id="draft" hidden>
+            <p class="intro">选中第二个「周五」，<span>按住话筒说「改成周六」。</span></p>
+            <div class="voice-demo draft-demo">
+              <div class="field">
+                <div class="draft-text" aria-live="polite" aria-atomic="true">
+                  周五发邀请，<span><mark>周五</mark>下午开会。</span>
+                </div>
+                <button id="replace-word">
+                  <svg><use href="#mic" /></svg><span>试试「改成周六」</span>
+                </button>
+              </div>
+            </div>
+            <div class="caption">草稿改词模拟 · 只改选中的词，不会发送消息</div>
+          </div>
+          <div class="features">
+            <article>
+              <h3>边说边看</h3>
+              <p>豆包流式转写会随下文更新字幕。整理时，删除线标出删掉的话，黄色高亮显示新词。</p>
+            </article>
+            <article>
+              <h3>松手后也能改</h3>
+              <p>
+                把光标留在草稿里，再说「把输入框里的周五改成周六」。有多个周五？先选中一个，说「改成周六」。
+              </p>
+            </article>
+            <article>
+              <h3>也可离线听写</h3>
+              <p>一键下载 SenseVoice Small，无需密钥。云端听写和电脑口令模型分别配置，用量分开记录。</p>
+            </article>
+          </div>
+        </section>
+      </div>
+      <section id="keys" class="wrap block split">
+        <div>
+          <div class="kicker">02　自定义按键</div>
+          <h2>一颗键，<br />三种按法。</h2>
+          <p class="intro">
+            比如单击确认，双击触发 <kbd>⌘</kbd> + <kbd>回车</kbd>，长按聚焦输入框。切换应用，键位也能跟着换。
+          </p>
+          <div class="switch" role="group" aria-label="查看键位界面">
+            <button aria-pressed="true" data-shot="0">五行键盘</button
+            ><button aria-pressed="false" data-shot="1">应用方案</button>
+          </div>
+        </div>
+        <button id="shot" aria-label="放大键盘截图">
+          <img
+            id="keypic"
+            src="media/shortcut.png"
+            alt="Mac 版确认键双击设置，五行键盘里选中了 Command 和回车"
+            loading="lazy"
+            width="1288"
+            height="988"
+          />
+        </button>
+      </section>
+      <div class="ink">
+        <section class="wrap block" id="demo">
+          <div class="kicker">03　Mac 操作实测</div>
+          <h2>同样的任务，能省多少？</h2>
+          <p class="intro">
+            切到视频标签、展开侧边栏、聚焦搜索框。用同一个测试窗口，对比本机执行和模型调用。
+          </p>
+          <video
+            id="film"
+            poster="media/preview.jpg"
+            controls
+            playsinline
+            preload="none"
+            aria-label="41 秒实录和计时对比，无声，数据见下表"
+            src="media/walkthrough.mp4"
+          ></video>
+          <div class="switch" role="group" aria-label="切换对照组">
+            <button aria-pressed="true" data-view="codex">Codex 接入前后</button
+            ><button aria-pressed="false" data-view="deep">本机与 DeepSeek</button>
+          </div>
+          <div class="stats" id="codex">
+            <div class="stat">
+              <strong>4.445 <small>秒</small></strong>
+              <h3>总耗时缩短 17.3%</h3>
+            </div>
+            <div class="stat">
+              <strong>38,737 <small>token</small></strong>
+              <h3>总用量减少 18.8%</h3>
+            </div>
+            <p>
+              同一 Codex 模型，从内置 Computer Use 换到遥声 MCP 后，三项合计从 25.766 秒降到 21.321
+              秒，工具调用从 6 次降到 3 次。单独聚焦搜索框慢了 29 毫秒。
+            </p>
+          </div>
+          <div class="stats" id="deep" hidden>
+            <div class="stat">
+              <strong>0.367 <small>秒</small></strong>
+              <h3>本机直接执行</h3>
+            </div>
+            <div class="stat">
+              <strong>3.627 <small>秒</small></strong>
+              <h3>DeepSeek Flash 与遥声</h3>
+            </div>
+            <p>
+              三条文字口令合计，模型和网关 3.305 秒，本机执行与核对 0.322 秒，共 2,433
+              token。首次没认出「展开侧边栏」，复测改用按钮名。
+            </p>
+          </div>
+          <div class="method">
+            <p>
+              画面按实测时间回放。两组分别计时，每项取一次有效完成记录，均不含语音转写。总 token
+              包含缓存，不能直接换算成费用。
+            </p>
+            <a class="link" href="https://github.com/0xmatrix-io/YaoVox/blob/main/docs/benchmark.md"
+              >查看完整数据 <svg><use href="#arrow" /></svg
+            ></a>
+          </div>
+        </section>
+      </div>
+      <section class="wrap block faq">
+        <div>
+          <div class="kicker">04　快速上手</div>
+          <h2>拿起你的<br />遥控器。</h2>
+          <a class="link" href="#download"
+            >下载遥声 <svg><use href="#arrow" /></svg
+          ></a>
+        </div>
+        <div>
+          <details open>
+            <summary>哪些蓝牙遥控器能用？</summary>
+            <p>
+              小米 RC001-MS 在 Mac 上支持内置话筒。其他蓝牙 HID
+              遥控器可先试按匹配，也可以用按键触发电脑麦克风。按键和收音要分别验证。
+            </p>
+          </details>
+          <details>
+            <summary>怎么用语音操作 Mac？</summary>
+            <p>
+              在「语音控制」里按一下电源键，再按住话筒说「打开系统设置，找到蓝牙页面」。默认由本机执行。也可在设置里接入自己的模型或网关。<a
+                href="https://github.com/0xmatrix-io/YaoVox/blob/main/docs/commands.md"
+                >查看更多口令</a
+              >
+            </p>
+          </details>
+          <details>
+            <summary>如何接入 Codex、Claude 或其他 Agent？</summary>
+            <p>
+              在当前对话框听写，确认后用中键提交。需要 Agent 操作 Mac 时，开启「遥声原生控制 ·
+              MCP」，把配置复制到支持本地 stdio 的客户端。<a
+                href="https://github.com/0xmatrix-io/YaoVox/blob/main/docs/mcp.md"
+                >查看接入说明</a
+              >
+            </p>
+          </details>
+          <details>
+            <summary>Windows 也能连续操作电脑吗？</summary>
+            <p>
+              Windows x64 预览版支持听写、按键方案和确认发送。连续电脑操作、输入框改词与原生 MCP 目前在 Mac
+              上提供。
+            </p>
+          </details>
+          <details>
+            <summary>要开启哪些权限？语音会传到哪里？</summary>
+            <p>
+              Mac
+              按需使用蓝牙、输入监控和辅助功能。使用系统麦克风时需要麦克风权限。选本机识别和仅本机操作可离线使用。豆包会收到音频，口令模型可能收到口令和应用信息。
+            </p>
+          </details>
+          <details>
+            <summary>安装时提示未知发布者，怎么办？</summary>
+            <p>
+              公开版采用临时签名，Mac 版未公证，Windows 主程序使用自签证书。请从
+              <a href="https://github.com/0xmatrix-io/YaoVox/releases/tag/v0.12.0">GitHub Releases</a>
+              下载并核对 SHA-256。Windows 完整解压后运行 YaoVox.exe。
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a class="brand" href="#top"
+        ><img src="icon.png" width="43" height="43" alt="" />YaoVox <span>遥声</span></a
+      ><a href="https://github.com/0xmatrix-io/YaoVox/issues">问题反馈</a
+      ><a href="https://github.com/0xmatrix-io/YaoVox/blob/main/LICENSE">GPL-3.0-only</a>
+    </footer>
+    <dialog id="zoom">
+      <button aria-label="关闭预览">×</button><img alt="放大键位方案" src="media/shortcut.png" />
+    </dialog>
+  </body>
+</html>
