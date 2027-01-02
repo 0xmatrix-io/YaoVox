@@ -14,7 +14,7 @@ struct Shortcut:Codable,Equatable {
     var key:UInt16 = 48
     var command = false, option = false, control = false, shift = false
     static let choices:[(UInt16,String)] = [
-        (48,"Tab"),(49,"空格"),(53,"Esc"),(51,"退格"),(117,"向前删除"),(115,"Home"),(119,"End"),
+        (48,"Tab"),(36,"回车"),(49,"空格"),(53,"Esc"),(51,"退格"),(117,"向前删除"),(115,"Home"),(119,"End"),
         (116,"Page Up"),(121,"Page Down"),(123,"←"),(124,"→"),(126,"↑"),(125,"↓"),
         (33,"["),(30,"]"),(27,"-"),(24,"="),(44,"/"),(43,","),(47,"."),(50,"\u{60}"),
         (0,"A"),(11,"B"),(8,"C"),(2,"D"),(14,"E"),(3,"F"),(5,"G"),(4,"H"),(34,"I"),
@@ -38,7 +38,7 @@ struct Shortcut:Codable,Equatable {
         return flags
     }
     @MainActor func perform() throws {
-        guard Self.choices.contains(where:{$0.0 == key}), let focus = LiveFocus.capture(readText:false) else { throw LiveFocus.unavailable }
+        guard safe, let focus = LiveFocus.capture(readText:false) else { throw LiveFocus.unavailable }
         let root = AXUIElementCreateApplication(focus.app.processIdentifier)
         guard let element = Desktop.element(root,kAXFocusedUIElementAttribute),
               Desktop.get(element,"AXProtectedContent") as? Bool != true,
@@ -103,20 +103,55 @@ enum NavigationPolicy:String,CaseIterable {
 
 struct RemoteSetup:Codable {
     static let storage = "remote-profiles-v1"
+    var mcpEnabled:Bool?
+    var focusAgentSession:Bool?
     var selected = RemoteDevice.mi
     var profiles = [String:RemoteProfile]()
     var dictionary = ""
     var localModel:LocalModel?
     private var computerChoice:String?
     private var localNavigation:Bool?
+    private var warmConnection:Bool?
+    // Older "local only" profiles must not silently start forwarding speech.
+    var commandService:CommandService?
+    enum ModelPolicy:String,Codable { case off,first,fallback,tools }
+    private var modelChoice:String?
+    var modelPolicy:ModelPolicy {
+        get { computerMode == .local && useMacWork ? modelChoice.flatMap(ModelPolicy.init(rawValue:)) ?? .off : .off }
+        set { modelChoice = newValue.rawValue }
+    }
+    var usesModel:Bool { modelPolicy != .off }
+    var useMacWork:Bool {
+        MacWorkContact.available && (computerMode == .local || prefersLocal)
+    }
+    var localControls:Bool { prefersLocal || useMacWork }
+    var prewarmCodex:Bool {
+        get { warmConnection ?? true }
+        set { warmConnection = newValue }
+    }
+    private var diveSkyNavigation:Bool?
+    private var diveSkyVision:Bool?
+    var useVision:Bool {
+        get { diveSkyVision == true }
+        set { diveSkyVision = newValue }
+    }
+    var useDiveSky:Bool {
+        get { DiveSkyNavigation.available && diveSkyNavigation == true }
+        set { diveSkyNavigation = newValue }
+    }
     var localFirst:Bool {
         get { localNavigation ?? true }
         set { localNavigation = newValue }
     }
     var prefersLocal:Bool { computerMode.flexible && localFirst }
-    var navigationTitle:String { prefersLocal ? "本机优先 · " + computerMode.title : computerMode.title }
-    // The same policy applies to the native plugin and OpenSkydive. A
-    // missing field is a pre-policy profile; unknown values fail closed.
+    var navigationTitle:String {
+        if modelPolicy == .tools {return "模型直接操作"}
+        if usesModel { return modelPolicy == .first ? "模型优先" : "本机优先 · 模型" }
+        if prefersLocal { return "自动 · 本机优先" }
+        if computerMode == .local { return "仅本机" }
+        return computerMode.title
+    }
+    // A missing field is a pre-policy profile; unknown values fail closed.
     private var navigationChoice:String?
     var navigationPolicy:NavigationPolicy {
         get {
@@ -129,14 +164,14 @@ struct RemoteSetup:Codable {
     var allowedApps:Set<NavigationConsent.App> {
         guard let navigationGrants else { return [] }
         if let shared = navigationGrants["shared"] { return shared }
-        // Only import entries previously enabled for every available mode.
+        // Keep the intersection of all three historical grants during migration.
         var common = navigationGrants[ComputerMode.display.rawValue] ?? []
         common.formIntersection(navigationGrants[ComputerMode.codex.rawValue] ?? [])
-        common.formIntersection(navigationGrants[ComputerMode.skydive.rawValue] ?? [])
+        common.formIntersection(navigationGrants["skydive"] ?? [])
         return common
     }
     mutating func setNavigation(_ app:NavigationConsent.App,enabled:Bool) {
-        guard computerMode != .local, navigationPolicy == .custom else { return }
+        guard computerMode != .local || useMacWork, navigationPolicy == .custom else { return }
         var apps = allowedApps
         if enabled {
             apps = apps.filter { $0.bundle != app.bundle }
@@ -145,7 +180,7 @@ struct RemoteSetup:Codable {
         navigationGrants = ["shared":apps]
     }
     @MainActor func allowsNavigation(_ id:String,mode:ComputerMode,temporary:NavigationConsent? = nil) -> Bool {
-        guard mode != .local, computerMode == mode, navigationPolicy != .ask,
+        guard mode != .local || useMacWork, computerMode == mode, navigationPolicy != .ask,
               let app = NavigationConsent.App.installed(id) else { return false }
         return navigationPolicy == .always || allowedApps.contains(app)
             || (mode == .display && temporary?.permits(app) == true)

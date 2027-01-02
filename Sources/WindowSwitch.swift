@@ -137,8 +137,7 @@ extension ButtonCode {
 }
 
 extension WindowSwitch {
-    /// OpenSkydive retains the original AX window. Native Computer Use can
-    /// finish in another window, so only that mode uses the final focus.
+    /// Local navigation pins its window. Native tasks can finish in another app.
     static func raiseAfterComputerUse(_ id:String,pinned:SkyTarget? = nil) async throws -> Bool {
         guard AXIsProcessTrusted(), !id.isEmpty, id != Bundle.main.bundleIdentifier else { return false }
         for attempt in 0..<18 {

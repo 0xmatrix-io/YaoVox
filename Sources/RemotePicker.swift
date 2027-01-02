@@ -22,6 +22,7 @@ struct PickerPosition {
     let names:[String]
     let items:[Option]
     var position:PickerPosition
+    var followsWindow = false
     init(title:String,names:[String],items:[Option],index:Int = 0) {
         self.title = title; self.names = names; self.items = items
         position = PickerPosition(index:index,count:names.count)
@@ -43,11 +44,31 @@ struct PickerPosition {
             }
             Text("方向键选择    ·    中键确认    ·    返回取消").font(.callout).opacity(0.8).padding(.leading,9).padding(.top,6)
         }.foregroundStyle(.white).padding(15).frame(width:390)
-            .background(Color(white:0.10).opacity(0.98),in:RoundedRectangle(cornerRadius:17))
+            .voiceGlass(in:RoundedRectangle(cornerRadius:22,style:.continuous))
     }
 }
 
 extension Controller {
+    func showPageOptions(_ focus:LiveFocus,key:ButtonCode) {
+        performLive {
+            let all = try await focus.buttons()
+            let groups = Dictionary(grouping:all,by:{$0.name.normalized})
+            let options = all.filter {
+                groups[$0.name.normalized]?.count == 1 &&
+                WindowCommand.safeComputerTarget($0.name,spoken:$0.name) &&
+                ComposerAction.classify($0.name) == .other
+            }
+            try focus.checkWindow()
+            guard self.liveMode, self.remote.exclusive, self.setup.localControls else { throw LiveFocus.changed }
+            guard !options.isEmpty else { throw Notice("当前窗口没有可识别的选项") }
+            var picker = RemotePicker(title:focus.name,names:options.map(\.name),
+                                      items:options.map { .control(focus,$0) },index:key == .up ? options.count-1 : 0)
+            picker.followsWindow = true
+            self.presentPicker(picker)
+            return ""
+        }
+    }
+
     func showRemotePicker() {
         guard !locked else { return }
         live.cancelPrompt()
@@ -102,6 +123,17 @@ extension Controller {
             if key == .menu { showRemotePicker(); return true }
             return false
         }
+        if picker.followsWindow {
+            if key == .left || key == .right {
+                live.dismissPicker()
+                return false
+            }
+            guard case .control(let owner,_) = picker.items[picker.position.index],
+                  (try? owner.checkWindow()) != nil else {
+                live.dismissPicker()
+                return true
+            }
+        }
         switch key {
         case .up,.left,.down,.right:
             picker.position.move((key == .up || key == .left) ? -1 : 1)
@@ -111,10 +143,7 @@ extension Controller {
             live.dismissPicker()
             switch item {
             case .answer(let answers,let index):
-                do {
-                    try answers.choose(index)
-                    endLive("已选择第 " + String(index+1) + " 项")
-                } catch { endLive(error.localizedDescription,error:true) }
+                chooseAnswer(answers,index:index)
             case .mode(let mode):
                 if mode == basicMode { status = "已选「" + picker.names[mode] + "」" }
                 else { changeMode(mode) }
@@ -156,11 +185,13 @@ extension LiveFocus {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         var pid:pid_t = 0
         guard let focused = Desktop.element(root,kAXFocusedUIElementAttribute),
-              let role = Desktop.get(focused,kAXRoleAttribute) as? String, Self.navigable(role),
+              let role = Desktop.get(focused,kAXRoleAttribute) as? String,
+              Self.navigable(role) || ListNavigation.lists.contains(role),
               (Desktop.get(focused,kAXEnabledAttribute) as? Bool) != false,
               AXUIElementGetPid(focused,&pid) == .success, pid == app.processIdentifier else {
             throw Notice("请用音量键将焦点移到选项或确认按钮")
         }
+        if ListNavigation.lists.contains(role) { return try ListNavigation.confirmRow(in:focused,focus:self) }
         let name = [kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute].compactMap { Desktop.get(focused,$0) as? String }
             .first { !$0.trimmed.isEmpty }
         guard let name, Self.safeButton(name),

@@ -58,6 +58,15 @@ enum WindowCommand:Equatable {
 }
 
 extension Controller {
+    var backgroundComputerMode:ComputerMode? {
+        guard persistent, liveMode, !configuring, remote.exclusive, !nativeMic || remote.ready,
+              setup.prewarmCodex, setup.computerMode.flexible else { return nil }
+        return setup.computerMode
+    }
+    func syncComputerPreparation() {
+        guard let mode = backgroundComputerMode else { live.discardPreparation(); return }
+        if !live.codexActive { live.prepareComputer(mode) }
+    }
     func armComputer() {
         guard liveMode, !locked, remote.exclusive, lastSource == "实体" else { return }
         let wasArmed = live.computerArmed
@@ -67,10 +76,10 @@ extension Controller {
         if wasArmed { endLive("已回到普通听写"); return }
         guard (!nativeMic || remote.ready), (systemReady || senseInstalled) else { endLive("请等待语音通道和中文识别就绪",error:true); return }
         guard AXIsProcessTrusted() else { endLive("请允许辅助功能",error:true); return }
-        live.prepareComputer(setup.computerMode,localFirst:setup.prefersLocal)
+        syncComputerPreparation()
         live.computerDeadline = Date().addingTimeInterval(20)
         status = setup.navigationTitle + "  ·  按住话筒说需求，" + backKeyName + "取消"
-        live.hud.show(status,icon:"desktopcomputer",seconds:20)
+        live.hud.show("控制电脑",icon:"mic",seconds:20)
         live.computerTimer = Task { [weak self] in
             do { try await Task.sleep(for:.seconds(20)) } catch { return }
             guard let self else { return }
@@ -86,12 +95,43 @@ extension Controller {
         live.computerRecording = false; live.capture = nil; live.origin = nil
         liveResult = words; originalSpeech = ""
         if ["取消","取消操作","算了"].contains(words.normalized) { endLive("已取消电脑操作"); return }
+        if LocalVision.explicit(words) != nil,
+           setup.computerMode != .display || !setup.prefersLocal || !setup.useVision || !LocalVision.installed {
+            endLive("请选择「自动」并在高级设置打开本机看屏，未交给 Codex",error:true)
+            return
+        }
+        if DiveSkyNavigation.explicit(words) != nil,
+           setup.computerMode != .display || !setup.prefersLocal || !setup.useDiveSky {
+            endLive("请选择「自动」并在高级设置打开连续导航，未提交口令",error:true)
+            return
+        }
         // Route the entire utterance before the local grammar or any AX window gate.
         // Finder's desktop, an app without an AX window, and cross-app tasks are valid.
-        if setup.computerMode.flexible {
+        let onDevice = setup.computerMode == .local && setup.useMacWork
+        let draft = onDevice ? SpokenDraft.parse(words) : nil
+        var request = ScreenCommand(draft?.lookup ?? words,choices:destinations,modelFirst:setup.modelPolicy == .first)
+        request.draft = draft
+        if onDevice, draft == nil, ["发送","发给","发一句","发一条"].contains(where:WindowCommand.name(words).contains) {
+            endLive("请说出联系人和完整消息。语音只写草稿，不会自动发送",error:true)
+            return
+        }
+        if setup.usesModel && switched {
+            endLive("原窗口已切换，未发送口令",error:true); return
+        }
+        if setup.modelPolicy == .first, origin == nil, request.appearance == nil,
+           LocalNavigation.shortcut(words) == nil, LocalNavigation.systemPage(words) == nil {
+            endLive("请先切到要操作的普通窗口，再按电源键说话",error:true); return
+        }
+        if onDevice, WindowCommand.parse(words) == .list {
+            guard !switched, let origin, (try? origin.checkWindow()) != nil else {
+                endLive("原窗口已切换，未列出按钮",error:true); return
+            }
+            showRemotePicker()
+            return
+        }
+        if setup.computerMode.flexible || onDevice || (setup.computerMode == .local && request.appearance != nil) {
             guard !words.trimmed.isEmpty else { endLive("未听清电脑操作，请再说一次",error:true); return }
-            let request = ScreenCommand(words,choices:destinations)
-            let captured = switched && setup.computerMode != .skydive ? nil : origin
+            let captured = switched || request.appearance != nil ? nil : origin
             startComputerTask(origin:captured,target:request.words,command:request,released:released)
             return
         }
@@ -167,8 +207,12 @@ extension WindowCommand {
 /// An exact application name is a hint for the native tool, never a local
 /// launch or a prerequisite for a screen task. Preserve compound instructions.
 struct ScreenCommand {
+    var draft:SpokenDraft? = nil
     let words:String
-    let skyWords:String
+    let navigationWords:String
+    let lookup:ConversationLookup?
+    let macWork:MacWorkRequest?
+    let appearance:SystemAppearance.Request?
     let launchBundle:String?
     let preferredBundle:String?
     let needsDisplay:Bool
@@ -187,9 +231,9 @@ struct ScreenCommand {
         return String(words[prefix.upperBound...])
     }
 
-    @MainActor init(_ words:String,choices:[Destination]) {
+    @MainActor init(_ words:String,choices:[Destination],modelFirst:Bool = false) {
         self.words = words
-        let retry = Self.restart(words,choices:choices)
+        let retry = modelFirst ? nil : Self.restart(words,choices:choices)
         let normalized = WindowCommand.name(retry ?? words)
         // The native plugin sees its target app. Add the entire display only
         // when the user refers to the wider screen or a position on it.
@@ -198,6 +242,25 @@ struct ScreenCommand {
             .contains(where:normalized.contains)
         keepBackground = ["后台","不要切换","不用切换","不要置顶","别切换","不要打断","不打扰","不要抢焦点","隐藏窗口","最小化","不用置顶","关闭窗口","退出应用","background"]
             .contains(where:normalized.contains)
+        appearance = SystemAppearance.Request.parse(words)
+        if appearance != nil {
+            lookup = nil
+            macWork = nil
+            launchBundle = nil
+            preferredBundle = "com.apple.systempreferences"
+            navigationWords = words
+            return
+        }
+        // Direct Model mode does not try the local grammar or enumerate installed
+        // apps first. Resolve named targets only when validating the proposal.
+        if modelFirst {
+            lookup = nil
+            macWork = nil
+            launchBundle = nil
+            preferredBundle = nil
+            navigationWords = words
+            return
+        }
         var exact:String?
         var preferred:String?
         func resolve(_ name:String) -> String? {
@@ -206,6 +269,20 @@ struct ScreenCommand {
                   let id = app.appID, id != Bundle.main.bundleIdentifier,
                   !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-_".contains($0)) }) else { return nil }
             return id
+        }
+        lookup = !needsDisplay && !keepBackground ? ConversationLookup.parse(retry ?? words,resolve:resolve) : nil
+        if let lookup {
+            macWork = MacWorkRequest(bundle:lookup.bundle,kind:.conversation,name:lookup.name)
+        } else {
+            macWork = !needsDisplay && !keepBackground
+                ? (MacWorkRequest.parse(retry ?? words,resolve:resolve) ?? SpokenTarget.shorthand(retry ?? words,resolve:resolve))
+                : nil
+        }
+        if let lookup {
+            launchBundle = nil
+            preferredBundle = lookup.bundle
+            navigationWords = retry ?? words
+            return
         }
         var instruction = normalized
         for prefix in ["麻烦你帮我","麻烦帮我","请你帮我","请帮我","帮我","麻烦你","请你","请"] where instruction.hasPrefix(prefix) {
@@ -235,12 +312,12 @@ struct ScreenCommand {
         }
         launchBundle = exact
         preferredBundle = exact ?? preferred
-        skyWords = preferredBundle != nil ? (retry ?? words) : words
+        navigationWords = preferredBundle != nil ? (retry ?? words) : words
     }
 
     func foregroundTarget(lastUsed:String?) -> String? {
         guard !keepBackground else { return nil }
-        return lastUsed ?? preferredBundle
+        return lookup?.bundle ?? lastUsed ?? preferredBundle
     }
 }
 
@@ -275,72 +352,137 @@ extension Controller {
 
     func runComputer(origin:LiveFocus?,target:String,mode:ComputerMode,command:ScreenCommand?) async throws -> String {
         let screen = mode.flexible
-        let sky = mode == .skydive
-        let bundle = (sky ? command?.preferredBundle : nil) ?? origin?.app.bundleIdentifier ?? ""
-        let skyWords = command?.skyWords ?? target
-        let pane = sky ? SkySettingsPane.request(skyWords,bundle:bundle) : nil
+        let bundle = origin?.app.bundleIdentifier ?? ""
         let frame = origin.flatMap { WindowSwitch.normalFrame($0.window) }
-        guard mode != .local else { throw LiveFocus.changed }
-        if !screen {
+        let localTask = mode == .local && (command?.appearance != nil || (setup.useMacWork && command != nil))
+        guard mode != .local || localTask else { throw LiveFocus.changed }
+        if !screen && !localTask {
             guard !bundle.isEmpty, NSRunningApplication.runningApplications(withBundleIdentifier:bundle).count == 1,
                   frame != nil, LiveFocus.safeApplication(bundle) else {
                 throw Notice("无法安全定位唯一的前台窗口，未启动 Computer Use")
             }
         }
         guard backKeyName != "未分配" else { throw Notice("请先分配返回键，以便随时停止任务") }
-        var pinned:SkyTarget?
         let validate:@MainActor () throws -> Void = { [weak self] in
             guard let self, self.live.codexActive, self.remote.exclusive, self.liveMode,
                   self.setup.computerMode == mode else { throw LiveFocus.changed }
-            if sky { try pinned?.validate(); return }
             // A new app or a resized window can be the intended outcome.
-            if screen { return }
+            if screen || localTask { return }
             guard let origin, let frame, self.live.origin == origin.app.processIdentifier,
                   !self.live.switched else { throw LiveFocus.changed }
             try self.checkComputerWindow(origin,frame:frame)
         }
         try validate()
-        if setup.prefersLocal, let command,
-           let plan = LocalNavigation.plan(command,origin:origin?.app.bundleIdentifier) {
-            live.discardPreparation()
-            if let result = try await directNavigation(plan,origin:origin,mode:mode,
-                                                       keepBackground:command.keepBackground,validate:validate) {
+        if let command {
+            let sidebarOnly = Sidebar.requested(command.words)
+            switch try ComputerRoute.select(command,origin:origin?.app.bundleIdentifier,mode:mode,setup:setup) {
+            case .direct(let plan,let shortcut):
+                CodexComputer.log.notice("route local")
+                if case .diveSky = plan.action {
+                    guard let origin else {throw LiveFocus.changed}
+                    try origin.checkWindow()
+                }
+                if let result = try await directNavigation(plan,origin:origin,mode:mode,shortcut:shortcut,
+                                                           keepBackground:command.keepBackground,sidebarOnly:sidebarOnly,draft:command.draft,validate:validate) {
+                    return result
+                }
+                // Only an absent ordinary button can fall through, before input.
+                guard case .button = plan.action else {throw LiveFocus.changed}
+            case .model:
+                let policy = setup.modelPolicy
+                guard let service = setup.commandService else {throw Notice("请在电脑操作中配置模型服务")}
+                guard policy != .off, let origin, let frame else {throw LiveFocus.changed}
+                try checkComputerWindow(origin,frame:frame)
+                let appName = bundle == ComposerSubmission.bundle ? "微信" : origin.name
+                let start = ProcessInfo.processInfo.systemUptime
+                let choices = service.shareToolbar == true && command.draft == nil &&
+                    setup.allowsNavigation(bundle,mode:mode,temporary:live.navigationConsent) &&
+                    InterfacePlan.canConsult(command.words) ? InterfaceNavigator.bindings(origin) : []
+                try checkComputerWindow(origin,frame:frame)
+                let hints = choices.map(\.hint)
+                let key = hints.isEmpty ? nil : ToolbarRecall.Key(words:command.words,bundle:bundle,
+                                                                   pid:origin.app.processIdentifier,service:service)
+                let intent:CommandIntent
+                if let cached = live.toolbarRecall.take(key,from:hints) {
+                    intent = cached
+                    speechTiming += " · 本机复用"
+                    CodexComputer.log.notice("route toolbar recall lookup_calls=0")
+                } else {
+                    status = "模型正在理解口令"
+                    live.hud.show(status,icon:"bolt",seconds:8)
+                    CodexComputer.log.notice("route model policy=\(policy.rawValue,privacy:.public)")
+                    do {
+                        intent = try await CommandClient(service:service).interpret(command.words,app:appName,toolbar:hints)
+                    } catch {
+                        try Task.checkCancellation()
+                        speechTiming += " · 模型未完成"
+                        CodexComputer.log.notice("model unavailable")
+                        throw error
+                    }
+                    let elapsed = ProcessInfo.processInfo.systemUptime - start
+                    speechTiming += String(format:" · 模型 %.2f 秒",elapsed)
+                    CodexComputer.log.notice("model intent=\(intent.action.rawValue,privacy:.public) ms=\(Int(elapsed*1000),privacy:.public)")
+                }
+                try Task.checkCancellation()
+                try validate()
+                guard setup.modelPolicy == policy, self.setup.commandService == service else {throw LiveFocus.changed}
+                try checkComputerWindow(origin,frame:frame)
+                let plan:LocalNavigation
+                let bound:ToolbarBinding?
+                if intent.action == .control {
+                    guard let match = choices.first(where:{$0.hint.id == intent.name}), command.draft == nil,
+                          !sidebarOnly, setup.allowsNavigation(bundle,mode:mode,temporary:live.navigationConsent) else {throw LiveFocus.changed}
+                    bound = match
+                    let step = InterfacePlan.Step(words:command.words,zone:.toolbar,position:nil,label:match.hint.label,expanded:nil)
+                    plan = LocalNavigation(bundle:bundle,action:.interface(InterfacePlan(steps:[step])))
+                } else {
+                    bound = nil
+                    plan = try intent.checked(command,origin:bundle) { name in
+                        (try? AppNames.resolve(name,choices:destinations))?.appID
+                    }
+                }
+                guard let result = try await directNavigation(plan,origin:origin,mode:mode,shortcut:true,
+                                                              keepBackground:false,sidebarOnly:sidebarOnly,viaModel:true,draft:command.draft,bound:bound,validate:{
+                    try validate()
+                    guard self.setup.modelPolicy == policy, self.setup.commandService == service else {throw LiveFocus.changed}
+                }) else {throw Notice("未找到唯一目标，未执行")}
+                if let bound {live.toolbarRecall.verified(key,chosen:bound.hint,among:hints)}
                 return result
+            case .vision(let goal):
+                CodexComputer.log.notice("route vision-2B")
+                guard let origin, let id = origin.app.bundleIdentifier, LiveFocus.safeApplication(id),
+                      LocalVision.installed else {
+                    throw Notice("本机看屏需要可用的前台窗口和视觉组件，未交给 Codex")
+                }
+                try origin.checkWindow()
+                let plan = LocalNavigation(bundle:id,action:.vision(goal))
+                guard let result = try await directNavigation(plan,origin:origin,mode:mode,shortcut:false,
+                                                              keepBackground:false,validate:validate) else {
+                    throw LiveFocus.changed
+                }
+                return result
+            case .codex:
+                break
             }
         }
-        if sky {
-            guard !bundle.isEmpty, bundle != Bundle.main.bundleIdentifier, LiveFocus.safeApplication(bundle),
-                  WindowCommand.safeComputerTarget(target,spoken:target,multipleSteps:true) else {
-                throw Notice("请指定目标应用和导航操作，其他任务可选 Codex 当前屏幕")
-            }
-        }
-        let progress = (sky ? "Codex · OpenSkydive" : mode.title) + "  ·  " + backKeyName + "取消"
-        speechTiming += " · Codex"
+        guard mode != .local else { throw Notice("本机未找到可操作的目标，未调用 Codex") }
+        guard command?.appearance == nil else { throw LiveFocus.changed }
+        let progress = mode.title + "  ·  " + backKeyName + "取消"
+        CodexComputer.log.notice("route codex mode=\(mode.rawValue,privacy:.public)")
+        speechTiming += command?.lookup == nil ? " · Codex" : " · Codex 会话查找"
         status = progress
-        live.hud.show(progress,icon:"desktopcomputer",seconds:screen ? 180 : 90)
-        let client = live.takePreparation() ?? CodexComputer(screen:screen,sky:sky)
-        if sky {
-            client.skyWindow = {
-                guard let pinned else { throw SkyTarget.lost }
-                var scope = try pinned.descriptor()
-                scope.pane = pane
-                return scope
-            }
+        let running = "正在操作 · " + backKeyName + "取消"
+        live.hud.show(running,icon:"desktopcomputer",seconds:screen ? 180 : 90)
+        let client = live.takePreparation(for:mode) ?? CodexComputer(screen:screen)
+        defer {
+            if live.codexActive, !Task.isCancelled { speechTiming += client.timingSummary }
         }
-        client.bind(bundle:bundle,launch:command?.launchBundle,preferred:command?.preferredBundle,check:validate) { [weak self] access in
+        client.bind(bundle:bundle,launch:command?.launchBundle,preferred:command?.preferredBundle,check:validate) { [weak self,weak client] access in
             guard let self else { return false }
             try validate()
             let scope:String
-            var saved = false
             self.live.navigationConsent.endPrompt()
             switch access {
-            case .sky(let id):
-                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:id) else {
-                    throw Notice("未找到 OpenSkydive 的目标应用")
-                }
-                let name = (FileManager.default.displayName(atPath:url.path) as NSString).deletingPathExtension
-                scope = "允许 OpenSkydive 在后台读取「" + name + "」的目标窗口，将文字交给 Codex 并点击控件？"
-                saved = mode == .skydive && self.setup.allowsNavigation(id,mode:mode)
             case .window: scope = "读取" + (origin?.name ?? "当前应用") + "并点击一次？"
             case .screenshot: scope = "发送整屏，本次可操作" + (origin?.name ?? "当前应用") + "？"
             case .application(let id), .navigation(let id):
@@ -353,21 +495,22 @@ extension Controller {
                         self.live.navigationConsent.offered = app
                     }
                 }
-                scope = "本次允许 Codex 操作「" + name + "」？"
+                if case .application = access {
+                    scope = "此操作需单次确认。允许 Codex 操作「" + name + "」？"
+                } else {
+                    scope = "本次允许 Codex 操作「" + name + "」？"
+                }
             case .nativePrompt(let message): scope = message
             }
-            if !saved {
+            do {
+                let started = ProcessInfo.processInfo.systemUptime
+                defer { client?.recordApprovalWait(ProcessInfo.processInfo.systemUptime - started) }
                 guard try await self.askNavigation(scope,validate:validate) else { return false }
-            }
-            if case .sky(let id) = access {
-                pinned = try await SkyTarget.select(id,origin:origin,named:command?.preferredBundle == id)
-                try validate()
-                guard !saved || self.setup.allowsNavigation(id,mode:mode) else { throw SkyTarget.lost }
             }
             let remembered = self.live.navigationConsent.offered.map { self.live.navigationConsent.permits($0) } ?? false
             self.live.navigationConsent.endPrompt()
             self.status = remembered ? "此应用已允许 10 分钟  ·  " + progress : progress
-            self.live.hud.show(self.status,icon:"desktopcomputer",seconds:screen ? 180 : 65)
+            self.live.hud.show(remembered ? self.status : running,icon:"desktopcomputer",seconds:screen ? 180 : 65)
             return true
         }
         client.reuseNavigation = { [weak self] id in
@@ -376,8 +519,9 @@ extension Controller {
         }
         let timing = speechTiming
         client.onUse = { [weak self] count in
-            guard let self, self.live.codexActive else { return }
-            self.speechTiming = timing + (sky ? " · OpenSkydive ×" : " · 原生 Computer Use ×") + String(count)
+            guard let self, self.live.codexActive, !Task.isCancelled else { return }
+            CodexComputer.log.notice("tool completed count=\(count)")
+            self.speechTiming = timing + " · 原生 Computer Use ×" + String(count)
         }
 
         // Only bind focus while taking the initial optional screenshot. Once
@@ -391,27 +535,11 @@ extension Controller {
                 return try await origin.displayPNG()
             })
         } else {
-            result = try await client.run(target:sky ? skyWords : target)
+            result = try await client.run(target:target,lookup:screen ? command?.lookup : nil)
         }
         try Task.checkCancellation()
         try validate()
-        if sky {
-            guard let pinned else { throw SkyTarget.lost }
-            if let pane, !pane.selected(in:pinned.window) {
-                throw Notice("系统设置没有选中「" + pane.name + "」，请检查侧边栏")
-            }
-            let verified = pane.map { "已核实系统设置的「" + $0.name + "」页面" } ?? result
-            if command?.keepBackground != true {
-                live.stopBackgroundSwitch()
-                let raised = try await WindowSwitch.raiseAfterComputerUse(bundle,pinned:pinned)
-                if !raised { return verified + " · 没有确认原窗口已置前" }
-                if let pane, !pane.selected(in:pinned.window) {
-                    throw Notice("窗口已置前，但「" + pane.name + "」页面已变化")
-                }
-                self.speechTiming += " · 已置前"
-            }
-            return verified
-        } else if screen, let command, client.completedCalls > 0,
+        if screen, let command, client.completedCalls > 0,
            let destination = command.foregroundTarget(lastUsed:client.lastUsedApp) {
             let raised = try await WindowSwitch.raiseAfterComputerUse(destination)
             if !raised { return result + " · 没有确认窗口已置前" }

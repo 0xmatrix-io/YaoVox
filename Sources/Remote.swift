@@ -19,6 +19,24 @@ import IOKit.hid
     private(set) var lastDuration:TimeInterval = 0
     var target:RemoteDevice = .mi
     var acceptsNativeVoice:() -> Bool = { true }
+    var allowsToggle:() -> Bool = {false}
+    var onLatch:() -> Void = {}
+    private var toggle = VoiceToggle()
+    var continuous:Bool {toggle.latched}
+    private var suppressVoiceUntil:TimeInterval = 0
+    private var hostSession = false
+    private var hostStarted:TimeInterval?
+    private var lastExtension:TimeInterval = 0
+    private var hostOnlyKey:String { "voice.holdOnly.v1." + target.id }
+    var holdOnly:Bool { UserDefaults.standard.bool(forKey:hostOnlyKey) }
+    private(set) var lastLatchFailed = false
+    private func requestContinuous() {
+        guard hostSession,continuous,ready,exclusive,voice.running,
+              let command = voice.resumeIfHeld(at:clock,continuous:true) else {return}
+        send(command)
+        audioState = "等待遥控器持续开麦"
+        CodexComputer.log.notice("voice continuous open requested")
+    }
     var extraButton:(RemoteUsage,Bool) -> Void = { _,_ in }
     var onLoss:() -> Void = {}
     private var genericDevices = [IOHIDDevice]()
@@ -43,6 +61,12 @@ import IOKit.hid
     private var releaseWait: Task<Void, Never>?
     private var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var micHeld = false
+    // A short HID pulse or a Bluetooth stream end is not evidence of
+    // physical release. Track only the mic key, never ordinary keystrokes.
+    var micKeyPhase:String {
+        if releaseAt != nil {return "up"}
+        return micHeld && voice.hidDown != nil ? "down" : "unknown"
+    }
     private var recover: Task<Void, Never>?
     private var codec = AudioDecoder()
     private var frameSize = 120
@@ -266,21 +290,45 @@ import IOKit.hid
                 micHeld = pressed
                 if pressed {
                     releaseWait?.cancel()
+                    let action = toggle.down(at:clock,enabled:allowsToggle() && ready && !holdOnly)
+                    if action == .stop {
+                        suppressVoiceUntil = clock + 0.5
+                        releaseAt = clock
+                        closeMic(true)
+                        button(key,pressed)
+                        continue
+                    }
                     if !ready, remote == nil { discover() }
                     armMic()
-                    if voice.running { releaseAt = nil; voice.down(at:clock) }
+                    if voice.running {
+                        releaseAt = nil
+                        voice.down(at:clock)
+                        if action == .latch {
+                            // Negotiate on-request while the second press is still active.
+                            // Wait for the physical segment to end before MIC_OPEN.
+                            hostSession = true
+                            hostStarted = clock
+                            send([10,1,0,0,3,0])
+                            CodexComputer.log.notice("voice continuous requested")
+                            onLatch()
+                            if voice.opening && voice.remoteStopped == nil {requestMic()}
+                        }
+                    } else if action == .latch {toggle = VoiceToggle()}
                 } else {
+                    if continuous {requestContinuous();button(key,pressed);continue}
                     // A short HID pulse is not the end of a push-to-talk stream.
                     let now = clock
                     let held = voice.up(at:now)
                     if held { releaseAt = now }
+                    CodexComputer.log.notice("voice key up duration_ms=\(self.voice.hidLength ?? -1,privacy:.public) sustained=\(held,privacy:.public)")
                     if !voice.running { updateDetail() }
-                    if voice.running && voice.remoteStopped != nil {
+                    if voice.running && voice.remoteStopped != nil && toggle.remaining(at:now) <= 0 {
                         closeMic(true,notify:voice.requested,reason:.released)
                     } else if held {
                         releaseWait?.cancel()
                         releaseWait = Task { [weak self] in
-                            do { try await Task.sleep(for:.milliseconds(180)) } catch { return }
+                            let delay = max(0.18,self?.toggle.remaining(at:now) ?? 0)
+                            do { try await Task.sleep(for:.seconds(delay)) } catch { return }
                             guard let self, !self.micHeld else { return }
                             self.closeMic(true,reason:.released)
                         }
@@ -330,6 +378,7 @@ import IOKit.hid
         timeout(); central?.connect(p)
     }
     private func disconnect() {
+        toggle = VoiceToggle()
         timer?.cancel()
         closeMic(listening && frames > 0,notify:false,reason:.disconnected)
         if central?.isScanning == true { central?.stopScan() }
@@ -400,9 +449,11 @@ import IOKit.hid
         if let command = voice.request(at:clock) { send(command) }
     }
     private func armMic() {
-        guard acceptsNativeVoice(), ready, !voice.running, Date().timeIntervalSince(lastClose) > 0.2, voiceStart() else { return }
+        guard clock >= suppressVoiceUntil, acceptsNativeVoice(), ready, !voice.running, Date().timeIntervalSince(lastClose) > 0.2, voiceStart() else { return }
         frames = 0; emptyVoice = ""; voiceDetail = ""; lastEnd = nil; lastDuration = 0; releaseAt = nil
         voice.start(at:clock)
+        lastLatchFailed = false
+        lastExtension = clock
         codec = AudioDecoder(frame:frameSize)
         audioState = "等待遥控器开麦"
         micTimeout?.cancel()
@@ -410,12 +461,20 @@ import IOKit.hid
             while !Task.isCancelled {
                 do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
                 guard let self, self.voice.running else { return }
-                if self.exclusive, self.ready, self.micHeld,
+                if self.toggle.remaining(at:self.clock) > 0 && self.voice.remoteStopped != nil { continue }
+                if self.continuous {
+                    if !self.micHeld {self.requestContinuous()}
+                } else if self.exclusive,self.ready,self.micHeld,
                    let reopen = self.voice.resumeIfHeld(at:self.clock) {
                     self.send(reopen)
                     self.audioState = "等待蓝牙音频恢复"
                 }
-                if let reason = self.voice.stopReason(at:self.clock) {
+                if self.exclusive,self.ready,(self.micHeld || self.continuous || self.voice.hidLength != nil),
+                   let extend = self.voice.extend(at:self.clock,last:self.lastExtension) {
+                    self.lastExtension = self.clock
+                    self.send(extend)
+                }
+                if let reason = self.voice.stopReason(at:self.clock,continuous:self.continuous) {
                     self.voice.note(reason.rawValue,at:self.clock)
                     self.closeMic(true,notify:self.voice.remoteStopped == nil || self.voice.requested,reason:reason)
                     return
@@ -428,10 +487,22 @@ import IOKit.hid
     }
     func closeMic(_ keep: Bool, notify: Bool = true, reason:VoiceSession.End = .released) {
         guard voice.running else { return }
+        let wasHost = hostSession
+        lastLatchFailed = wasHost && keep && (reason == .remoteEarly || reason == .noAudio ||
+            (reason == .gap && clock - (hostStarted ?? clock) < 8))
+        if lastLatchFailed {
+            UserDefaults.standard.set(true,forKey:hostOnlyKey)
+            CodexComputer.log.notice("voice continuous unavailable; switched to hold")
+        }
+        hostSession = false
+        hostStarted = nil
+        toggle = VoiceToggle()
         lastEnd = keep ? reason : .cancelled
         lastDuration = clock - (voice.began ?? clock)
         let sendClose = notify && (voice.requested || voice.sessionID != nil)
         if sendClose { send([13,voice.sessionID ?? 0]) }
+        if wasHost && ready && reason != .disconnected {send([10,1,0,0,3,3])}
+        CodexComputer.log.notice("voice end host=\(wasHost,privacy:.public) packets=\(self.voice.packets,privacy:.public) ms=\(Int(self.lastDuration*1000),privacy:.public) reason=\(reason.rawValue,privacy:.public)")
         if keep && frames == 0 {
             if voice.packets > 0 { emptyVoice = "收到的数据不足一帧，请重新按住说话" }
             else if voice.opening { emptyVoice = "已收到语音键，遥控器未确认开麦" }
@@ -462,6 +533,11 @@ import IOKit.hid
         switch bytes[0] {
         case 11:
             guard notifications.count == 2, let frame = AudioDecoder.frameLength(bytes) else { fail("需要 ATVV 1.0 / 16 kHz"); return }
+            CodexComputer.log.notice("voice capabilities mode=\(bytes[4],privacy:.public)")
+            if ready {
+                if hostSession && !micHeld {requestContinuous()}
+                return
+            }
             frameSize = frame; timer?.cancel(); ready = true; audioState = "语音通道已连接"
             if micHeld { armMic(); if voice.running { voice.down(at:clock) } }
         case 8:
@@ -477,11 +553,22 @@ import IOKit.hid
             guard bytes.count < 3 || bytes[2] == 2 else { fail("语音格式不支持"); return }
             if voice.remoteStopped != nil { codec = AudioDecoder(frame:frameSize) }
             voice.stream(id,at:clock)
+            CodexComputer.log.notice("voice start source=\(bytes.count > 1 ? bytes[1] : 255,privacy:.public)")
             if frames == 0 { audioState = "已开麦，等待声音" }
         case 10:
             if voice.running { codec.sync(bytes) }
         case 0:
-            if let end = voice.remoteEnd(at:clock) { closeMic(true,notify:false,reason:end) }
+            CodexComputer.log.notice("voice stopped reason=\(bytes.count > 1 ? bytes[1] : 255,privacy:.public)")
+            if let end = voice.remoteEnd(at:clock,continuous:continuous || toggle.remaining(at:clock) > 0) {
+                closeMic(true,notify:false,reason:end)
+            } else if continuous && !micHeld { requestContinuous() }
+        case 12:
+            guard bytes.count >= 3 else {return}
+            let code = Int(bytes[1])*256 + Int(bytes[2])
+            CodexComputer.log.notice("voice open denied code=\(code,privacy:.public)")
+            if hostSession && voice.remoteStopped != nil && code != 0x0f80 {
+                closeMic(true,notify:false,reason:.remoteEarly)
+            }
         default: break
         }
     }

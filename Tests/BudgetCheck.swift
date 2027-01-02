@@ -36,6 +36,21 @@ import Foundation
             }
         }
         let stopped = Controller(saved:false,budget:test)
+        let voice = Controller(saved:false,budget:SpeechBudget(preview:seeded(72000)))
+        voice.setup.recognizer = .doubao
+        voice.cloudConfigured = true
+        voice.setup.cloudStyle = .smart
+        voice.changeMode(1)
+        voice.recording = "遥控器"
+        precondition(voice.nativeMic && voice.dictationEngine == .doubao && voice.liveSpeechMode == .smart)
+        voice.live.computerRecording = true
+        precondition(voice.live.capture == nil && voice.dictationEngine == .doubao && voice.liveSpeechMode == .transcribe)
+        voice.recording = "Mac"
+        precondition(voice.dictationEngine != .doubao)
+        voice.recording = "遥控器"
+        voice.cloudConfigured = false
+        precondition(voice.dictationEngine == .sense)
+        print("PASS: remote command uses raw Doubao, smart dictation unchanged, no Mac audio upload")
         stopped.setup.recognizer = .doubao
         stopped.cloudConfigured = true
         precondition(stopped.chosen == .sense && !stopped.shouldProofread)

@@ -100,6 +100,18 @@ extension Desktop {
                                       chat:ComposerSubmission,validate:() throws -> Void) throws -> String {
         let found = composerControls(field)
         let kinds = found.map(\.1)
+        if app.bundleIdentifier == LiveFocus.teliorAgent {
+            var hints = Set<SendKey>()
+            for item in [field] + found.filter({$0.1 == .send}).map(\.0) {
+                for attribute in [kAXPlaceholderValueAttribute,kAXDescriptionAttribute,kAXTitleAttribute,kAXHelpAttribute] {
+                    if let label = get(item,attribute) as? String {hints.formUnion(SendKey.hints(label))}
+                }
+            }
+            guard hints.count <= 1 else {throw Notice("发送键提示冲突，已保留草稿")}
+            if let key = hints.first ?? (sendKey == .automatic ? nil : sendKey) {
+                return try chat.pressKey(key,controls:kinds,validate:validate)
+            }
+        }
         if let key = ComposerSubmission.preferredKey(appID:app.bundleIdentifier,configured:sendKey) {
             return try chat.pressKey(key,controls:kinds,validate:validate)
         }

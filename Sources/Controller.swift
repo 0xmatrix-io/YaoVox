@@ -4,6 +4,20 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor final class Controller: ObservableObject {
+    private let mcp = MCPListener()
+    var mcpBusy = false
+    var mcpGeneration = UUID()
+    @Published var mcpError = ""
+    func setMCP(_ enabled:Bool) {
+        mcpGeneration = UUID()
+        mcpError = ""
+        if enabled {
+            do { try mcp.start(self) }
+            catch { mcpError = error.localizedDescription }
+        } else { mcp.stop() }
+        setup.mcpEnabled = enabled && mcpError.isEmpty
+        saveSetup()
+    }
     let remote = Remote()
     @Published var setup = RemoteSetup()
     @Published var configuring = false
@@ -45,7 +59,10 @@ import UniformTypeIdentifiers
     private var activeBindings = [String:KeyAssignment]()
     let persistent:Bool
     var profile:RemoteProfile { setup.current }
-    func saveSetup() { if persistent { setup.save() } }
+    func saveSetup() {
+        live.toolbarRecall.clear()
+        if persistent { setup.save() }
+    }
     func configure(devices:Bool = false,speech:Bool = false,computer:Bool = false) {
         guard !locked else { return }
         disarmCloud()
@@ -77,12 +94,17 @@ import UniformTypeIdentifiers
     var modelLabel:String { chosen == .custom ? (setup.localModel?.title ?? "自选 ONNX") : chosen.rawValue }
     @Published private(set) var speechBudget:SpeechBudget
     private var meter = SpeechMeter()
-    private var stoppedForBudget = false
+    private(set) var stoppedForBudget = false
     var dailyKey:String?
     @Published var cloudConfigured = false
     @Published var cloudMessage = ""
     var cloudSelected:Bool { setup.recognizer == .doubao }
     var dailyMode:DoubaoProtocol.Mode { setup.cloudStyle == .smart ? .smart : .transcribe }
+    // A computer command must only use the verbatim ASR result. An edited
+    // transcript could change a name, remove a negation or introduce a step.
+    var liveSpeechMode:DoubaoProtocol.Mode {
+        live.computerRecording ? .transcribe : dailyMode
+    }
     var shouldProofread:Bool { cloudSelected && nativeMic ? setup.cloudStyle == .quick : proofreading }
     var chosen:SpeechEngine {
         switch setup.recognizer {
@@ -93,6 +115,7 @@ import UniformTypeIdentifiers
         }
     }
     var dictationEngine:SpeechEngine {
+        if liveMode && recording == "遥控器" && nativeMic && cloudSelected { return chosen }
         guard basic && (testOnly || (liveMode && !live.computerRecording && live.capture?.caret != nil)) else { return .apple }
         if chosen == .doubao && (!liveMode || recording != "遥控器" || !nativeMic) { return .sense }
         return chosen
@@ -101,7 +124,10 @@ import UniformTypeIdentifiers
         guard liveMode, recording == "遥控器", !live.switched, dictationEngine == .doubao,
               cloudStream == nil, !stoppedForBudget, let key = dailyKey else { return }
         transcript?.cancel(); transcript = nil
-        let stream = DoubaoStream(channel:DoubaoSocket(key:key),mode:dailyMode)
+        let token = live.preview.token
+        let stream = DoubaoStream(channel:DoubaoSocket(key:key),mode:liveSpeechMode) { [weak self] text in
+            self?.previewSpeech(text,token:token)
+        }
         cloudStream = stream
         // Some Electron editors expose a caret only on the second AX query.
         if !audio.isEmpty { sendCloudSamples(audio) }
@@ -278,6 +304,10 @@ import UniformTypeIdentifiers
         }
     }
     func physical(_ key:ButtonCode?,slot:String,name:String,down:Bool) {
+        if down && mcpBusy {
+            mcpGeneration = UUID()
+            if key == .back { status = "已停止 MCP 操作"; return }
+        }
         if configuring {
             if down {
                 if key == nil { observedExtras[slot] = name }
@@ -579,6 +609,8 @@ import UniformTypeIdentifiers
         remote.onLoss = { [weak self] in
             guard let self else { return }
             self.resetGestures()
+            self.live.discardPreparation()
+            self.live.search = nil
             self.live.navigationConsent = NavigationConsent()
             if self.live.codexActive { self.cancelRecognition() }
             if self.systemVoiceSlot != nil { self.finish(false) }
@@ -594,10 +626,19 @@ import UniformTypeIdentifiers
             self?.highlight(.mic,source:"蓝牙")
             self?.highlight(.mic,source:"蓝牙",down:false)
         }
+        remote.allowsToggle = { [weak self] in self?.liveMode == true }
+        remote.onLatch = { [weak self] in
+            guard let self,self.liveMode,self.recording == "遥控器" else {return}
+            self.status = "连续收音 · 再按语音键停止，返回键取消"
+            self.showStreaming()
+        }
         remote.voiceStart = { [weak self] in self?.begin("遥控器") ?? false }
         remote.samples = { [weak self] part in
             guard let self, self.recording == "遥控器" else { return }
             self.audio += part
+            if self.liveMode,self.live.computerRecording,self.cloudStream != nil {
+                self.live.preview.walk.pace.observe(part)
+            }
             self.sendCloudSamples(part)
             if self.liveMode, self.dictationEngine == .apple {
                 if self.transcript == nil { self.transcript = RemoteTranscript() }
@@ -767,6 +808,12 @@ import UniformTypeIdentifiers
     }
     func finish(_ keep:Bool,limit:Bool = false) {
         guard !recording.isEmpty else { return }
+        updateStreamingFocus()
+        let lastPreview = live.preview.text
+        let session = live.sessionFocus
+        let tools = keep && liveMode && live.computerRecording ? live.preview.releaseTools() : nil
+        let walk = keep && liveMode && live.computerRecording ? live.preview.handoff() : nil
+        live.preview.reset()
         timeout?.cancel()
         let local = recording == "Mac"
         systemVoiceSlot = nil
@@ -785,20 +832,28 @@ import UniformTypeIdentifiers
         let sessionLength = local ? Double(array.count)/rate : remote.lastDuration
         // A final, already debited second may still be in use when the available
         // allowance reaches zero. Only that session may drain, never a new one.
-        let engine:SpeechEngine = cloud != nil && liveMode && !stoppedForBudget && live.capture?.caret != nil
+        let engine:SpeechEngine = cloud != nil && liveMode && !stoppedForBudget
             ? .doubao : dictationEngine
-        if keep && !stoppedForBudget && !array.isEmpty && (comparisonActive || engine == .doubao) { cloud?.finish() }
+        let failedLatch = !local && remote.lastLatchFailed && array.count < Int(rate*0.4)
+        if keep && !failedLatch && !stoppedForBudget && !array.isEmpty && (comparisonActive || engine == .doubao) { cloud?.finish() }
         else { cloud?.cancel() }
         if engine != .apple || comparisonActive { transcript?.cancel(); transcript = nil }
         let stream = transcript
         transcript = nil
         if keep && array.count > Int(rate * 0.15) { stream?.finish() } else { stream?.cancel() }
         recording = ""; peak = 0; audio = []
+        if failedLatch {
+            tools?.cancel()
+            status = "遥控器松手后停麦，已切回按住说话"
+            if liveMode {endLive(status,error:true)}
+            return
+        }
         guard keep else {
             status = "录音已取消"
             if liveMode { endLive(status) }
             return
         }
+        if reason?.incomplete == true || array.isEmpty {tools?.cancel()}
         if !local {
             if !array.isEmpty && counts[.mic] == nil && lastSource == "蓝牙" { mark(.mic) }
             activity = array.isEmpty ? "没有收到音频" : String(format:"收到 %.2f 秒音频",Double(array.count)/16000)
@@ -822,9 +877,13 @@ import UniformTypeIdentifiers
             if reason == .disconnected { live.stop() }
             if let reason, reason.incomplete {
                 live.hud.show(reason.rawValue + "，正在保留已收到的语音",icon:"exclamationmark.circle",seconds:5)
-            } else { live.hud.show(status,icon:"waveform",seconds:10) }
+            } else if engine == .doubao, !lastPreview.isEmpty, !live.switched {
+                live.hud.showStream(cloud?.mode == .smart ? "正在整理" : "正在识别",
+                                    text:lastPreview,latched:false,seconds:12)
+            } else { live.hud.show("正在识别",icon:"waveform",seconds:10) }
         }
         activeTask = Task {
+            defer {tools?.cancel();session?.cancel()}
             do {
                 let words:String
                 var recognizer = "Apple"
@@ -863,6 +922,44 @@ import UniformTypeIdentifiers
                         }
                     }
                 }
+                if let session, liveMode, !live.computerRecording {
+                    recentSpeech = words; liveResult = words; originalSpeech = ""
+                    let focus = try await session.value
+                    guard stamp == generation else {return}
+                    guard !live.switched,live.capture?.sameWindow(focus) == true,
+                          let field = focus.caret?.field,focus.sessionField(field) else {throw LiveFocus.changed}
+                    _ = try focus.checkCaret()
+                    live.sessionFocus = nil
+                    live.capture = focus
+                    busy = false
+                    let cut = reason?.incomplete == true
+                    let action = Self.sessionAction(words,edited:cut ? nil : edited,polish:shouldProofread)
+                    if case .type(let text) = action,text != words {
+                        live.hud.showRevision(original:words,final:text)
+                    }
+                    receiveLive(words,action:cut ? .type(words) : action,interruption:cut ? reason : nil)
+                    if case .type(let text) = action,text != words,!cut {originalSpeech = words}
+                    return
+                }
+                if liveMode,live.computerRecording,reason?.incomplete != true,tools != nil || setup.modelPolicy == .tools {
+                    recentSpeech = words; originalSpeech = ""; liveResult = words
+                    guard let tools else {throw Notice("模型直接操作需要遥控器和已配置的模型服务")}
+                    live.codexActive = true
+                    defer { if generation == stamp {live.resetCodex()} }
+                    let result = try await tools.finish(words,controller:self)
+                    guard generation == stamp else {return}
+                    let elapsed = ProcessInfo.processInfo.systemUptime - released
+                    speechTiming += String(format:" · 模型 %d 次 · 松开后 %.2f 秒",tools.calls,elapsed)
+                    CodexComputer.log.notice("computer tools finished calls=\(tools.calls,privacy:.public) steps=\(tools.completed.count,privacy:.public) release_ms=\(Int(elapsed * 1000),privacy:.public)")
+                    busy = false
+                    endLive(result)
+                    return
+                }
+                if let walk, liveMode, live.computerRecording, reason?.incomplete != true {
+                    try await finishWalk(walk,words:words)
+                    if generation == stamp {busy = false}
+                    return
+                }
                 if liveMode, reason?.incomplete != true, !live.computerRecording {
                     // Only raw speech may request a Mac action. Edited output is
                     // literal dictation, never fed back into the command parser.
@@ -871,6 +968,7 @@ import UniformTypeIdentifiers
                         busy = false
                         if case .type(let text) = action, text != words {
                             speechTiming += " · 整理后 \(text.count) 字"
+                            if !live.switched { live.hud.showRevision(original:words,final:text) }
                         }
                         receiveLive(words,action:action)
                         if case .type(let text) = action, text != words { originalSpeech = words }
@@ -913,35 +1011,38 @@ import UniformTypeIdentifiers
         return Proofreader.candidate(words,editing:live.capture?.caret != nil,context:context)
     }
     func startComputerTask(origin:LiveFocus?,target:String,command:ScreenCommand? = nil,released:TimeInterval? = nil) {
-        guard !locked, setup.computerMode != .local, liveMode, remote.exclusive else { return }
+        guard !locked, setup.computerMode != .local || command?.appearance != nil ||
+            (setup.useMacWork && command != nil), liveMode, remote.exclusive else { return }
         let stamp = UUID()
         generation = stamp
-        live.origin = origin?.app.processIdentifier
+        // A named local task may intentionally bring another app forward.
+        live.origin = setup.computerMode == .local && command != nil ? nil : origin?.app.processIdentifier
         live.codexActive = true
         busy = true
         let mode = setup.computerMode
         activeTask = Task {
+            var failure:String?
             do {
                 let result = try await runComputer(origin:origin,target:target,mode:mode,command:command)
                 guard generation == stamp else { return }
-                if let released {
-                    speechTiming += String(format:" · 松开后 %.2f 秒",ProcessInfo.processInfo.systemUptime - released)
-                }
                 status = result
                 live.hud.show(result,icon:"desktopcomputer",seconds:5)
             } catch {
                 guard generation == stamp else { return }
-                // Settings and reconnect notifications may overwrite status.
-                // Keep a short failure reason with this in-memory transcript.
-                if mode == .skydive {
-                    speechTiming += " · 未完成 · " + String(error.localizedDescription.prefix(40))
-                }
+                failure = error.localizedDescription
                 endLive(error.localizedDescription,error:true)
             }
+            if let released {
+                let elapsed = ProcessInfo.processInfo.systemUptime - released
+                speechTiming += String(format:" · 松开后 %.2f 秒",elapsed)
+                CodexComputer.log.notice("finished release_ms=\(Int(elapsed * 1000)) failed=\(failure != nil)")
+            }
+            if let failure { speechTiming += " · 未完成 · " + String(failure.prefix(46)) }
             live.resetCodex()
             live.origin = nil
             busy = false
             activeTask = nil
+            syncComputerPreparation()
         }
     }
     func cancelRecognition() {
@@ -1084,6 +1185,7 @@ import UniformTypeIdentifiers
         }
     }
     func shutdown() async {
+        mcp.stop()
         disarmCloud()
         cloudStream?.cancel(); cloudStream = nil
         if comparisonActive && !recording.isEmpty { finish(false) }

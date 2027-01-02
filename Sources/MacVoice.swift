@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// The optional grant is bound to one installed app and this controller session.
 /// It cannot be used to authorize screen uploads, text entry or other tools.
@@ -52,17 +51,26 @@ struct NavigationConsent {
 
 @MainActor final class LiveSession {
     enum Confirmation {
+        case message(LiveFocus,SpokenDraft)
+        case answer(AnswerOptions.Pending)
         case button(LiveFocus,LiveFocus.ButtonTarget)
         case send(LiveFocus)
         case resume(LiveFocus.Remainder)
     }
     let hud = VoiceHUD()
+    let nativeCursor = NativeCursor()
+    let preview = LivePreview()
+    let toolbarRecall = ToolbarRecall()
     let pointer = RemotePointer()
     let windows = WindowSwitch()
     var picker:RemotePicker?
     var navigation:LiveFocus?
     var arrowWindow:LiveFocus?
     var arrowExpires = Date.distantPast
+    var searchDraft:SpokenDraft?
+    var search:(context:SearchNavigation,until:Date)? {
+        didSet {if search == nil {searchDraft = nil}}
+    }
     var pickerExpiry:Task<Void,Never>?
     func dismissPicker() {
         arrowWindow = nil
@@ -79,22 +87,6 @@ struct NavigationConsent {
     var codexActive = false
     var codexWaiting = false
     var codexAllowed = false
-    private var backgroundSwitch:Task<Void,Never>?
-    private var returningToTarget = false
-    func switchDuringTask(_ step:Int) {
-        guard codexActive, !returningToTarget, backgroundSwitch == nil else { return }
-        // A manual switch must not replace or cancel the active Codex task.
-        backgroundSwitch = Task { [weak self] in
-            guard let self, !Task.isCancelled else { return }
-            _ = try? await self.windows.move(step)
-            if !Task.isCancelled { self.backgroundSwitch = nil }
-        }
-    }
-    func stopBackgroundSwitch() {
-        returningToTarget = true
-        backgroundSwitch?.cancel()
-        backgroundSwitch = nil
-    }
     private var promptID:UUID?
     func beginApproval() -> UUID {
         let id = UUID()
@@ -107,39 +99,51 @@ struct NavigationConsent {
         promptID = nil
     }
     func resetCodex() {
-        stopBackgroundSwitch()
-        returningToTarget = false
         navigationConsent.endPrompt()
         promptID = nil
         codexActive = false; codexWaiting = false; codexAllowed = false
     }
-    var prepared:CodexComputer?
+    // An unused connection belongs to the remote, never to a dictation or
+    // an armed command. Only a matching Codex route may consume it, once.
+    private(set) var prepared:CodexComputer?
     private var releasePreparation:Task<Void,Never>?
-    func prepareComputer(_ mode:ComputerMode,localFirst:Bool) {
-        guard mode.flexible, !localFirst else { return }
-        let client = CodexComputer(screen:true,sky:mode == .skydive)
-        prepared = client
-        client.prewarm()
+    private var cleanup:Task<Void,Never>?
+    func prepareComputer(_ mode:ComputerMode, idle:Duration = .seconds(300),cli:URL? = CodexComputer.executable) {
+        guard mode.flexible else { discardPreparation(); return }
+        if prepared?.canServe(mode) != true {
+            discardPreparation()
+            let client = CodexComputer(screen:true,cli:cli)
+            prepared = client
+            client.prewarm()
+        }
+        releasePreparation?.cancel()
+        let client = prepared
         releasePreparation = Task { [weak self,weak client] in
-            do { try await Task.sleep(for:.seconds(50)) } catch { return }
+            do { try await Task.sleep(for:idle) } catch { return }
             guard let self, let client, self.prepared === client else { return }
             self.discardPreparation()
         }
     }
-    func takePreparation() -> CodexComputer? {
+    private func detachPreparation() -> CodexComputer? {
         releasePreparation?.cancel(); releasePreparation = nil
         defer { prepared = nil }
         return prepared
     }
-    @discardableResult func discardPreparation() -> Task<Void,Never>? {
-        guard let client = takePreparation() else { return nil }
-        return Task { await client.discard() }
+    func takePreparation(for mode:ComputerMode) -> CodexComputer? {
+        guard prepared?.canServe(mode) == true else { discardPreparation(); return nil }
+        return detachPreparation()
     }
-    func disarmComputer(keepPreparation:Bool = false) {
-        if !keepPreparation { discardPreparation() }
+    @discardableResult func discardPreparation() -> Task<Void,Never>? {
+        guard let client = detachPreparation() else { return cleanup }
+        let previous = cleanup
+        cleanup = Task { await client.discard(); await previous?.value }
+        return cleanup
+    }
+    func disarmComputer() {
         computerTimer?.cancel(); computerTimer = nil; computerDeadline = .distantPast
     }
     var capture:LiveFocus?
+    var sessionFocus:Task<LiveFocus,Error>?
     var focusRetry:Task<Void,Never>?
     var origin:pid_t?
     var switched = false
@@ -189,7 +193,12 @@ struct NavigationConsent {
         expireTask?.cancel(); confirm = nil; expires = .distantPast
     }
     func stop() {
+        nativeCursor.hide()
+        sessionFocus?.cancel(); sessionFocus = nil
+        preview.reset()
+        search = nil
         focusRetry?.cancel(); focusRetry = nil
+        discardPreparation()
         disarmComputer(); computerRecording = false; resetCodex()
         navigationConsent = NavigationConsent()
         windows.reset()
@@ -205,6 +214,7 @@ extension Controller {
         if !live.pointer.active { live.dismissPicker() }
         guard liveMode else { return }
         let app = NSWorkspace.shared.frontmostApplication
+        updateStreamingFocus()
         if live.cleared?.blank.app.processIdentifier != app?.processIdentifier { live.forgetClear() }
         if let pid = live.origin, pid != app?.processIdentifier,
            !(live.codexActive && setup.computerMode.flexible) {
@@ -222,24 +232,48 @@ extension Controller {
         frontName = idx.map { destinations[$0].name } ?? app.localizedName ?? "当前应用"
     }
     func beginLive() {
+        live.sessionFocus?.cancel(); live.sessionFocus = nil
+        live.preview.reset()
+        live.search = nil
         live.focusRetry?.cancel(); live.focusRetry = nil
         live.cancelPrompt()
         updateForeground()
         live.forgetClear()
         live.computerRecording = live.computerArmed
-        live.disarmComputer(keepPreparation:live.computerRecording)
+        live.disarmComputer()
         live.origin = NSWorkspace.shared.frontmostApplication?.processIdentifier
         live.switched = false
         recentSpeech = ""
         if live.computerRecording {
             live.capture = LiveFocus.capture(readText:false)
-            let name = live.capture.map { " · " + $0.name } ?? ""
-            let scope = setup.computerMode.flexible ? setup.navigationTitle : "当前窗口操作" + name
-            live.hud.show(scope + " · 正在听",icon:"mic.fill",seconds:VoiceSession.maxSeconds+1)
+            if setup.modelPolicy == .tools,let service = setup.commandService,recording == "遥控器" {
+                let tools = ToolSession(service)
+                live.preview.tools = tools
+                if setup.allowsNavigation(ComposerSubmission.bundle,mode:.local) {
+                    tools.chat = ToolSession.currentChat(live.capture)
+                }
+            }
+            let target = setup.computerMode.flexible ? "控制电脑" : (live.capture?.name ?? "当前窗口")
+            live.hud.show(target + " · 正在听",icon:"mic.fill",seconds:VoiceSession.maxSeconds+1)
             return
         }
         live.hud.show(frontName.isEmpty ? "正在听，请说话" : frontName + "  ·  正在听",icon:"mic.fill",seconds:VoiceSession.maxSeconds+1)
         live.capture = LiveFocus.capture()
+        if setup.focusAgentSession == true,recording == "遥控器",let origin = live.capture,
+           LiveFocus.sessionHost(origin.app.bundleIdentifier),
+           origin.field == nil || origin.field.map(origin.sessionField) == true {
+            // Locate the current composer in parallel with speech. Never start
+            // a new chat, switch windows or redirect text to an unrelated field.
+            live.sessionFocus = Task {
+                try Task.checkCancellation()
+                if origin.caret != nil {return origin}
+                let focus = try await origin.focusInput(sessionOnly:true)
+                guard let field = focus.caret?.field,focus.sessionField(field),
+                      origin.sameWindow(focus),origin.field == nil || origin.field == field else {throw LiveFocus.changed}
+                return focus
+            }
+            return
+        }
         if live.capture?.caret == nil, let pid = live.origin, pid != ProcessInfo.processInfo.processIdentifier {
             live.focusRetry = Task { [weak self] in
                 for delay in LiveSession.focusDelays {
@@ -262,8 +296,8 @@ extension Controller {
         if live.capture?.caret != nil { startLiveStreamIfNeeded() }
     }
     func endLive(_ result:String, error:Bool = false) {
+        live.sessionFocus?.cancel(); live.sessionFocus = nil
         live.focusRetry?.cancel(); live.focusRetry = nil
-        live.discardPreparation()
         live.computerRecording = false
         live.origin = nil; live.capture = nil
         status = result
@@ -290,7 +324,8 @@ extension Controller {
     }
     func canSubmit(_ focus:LiveFocus) -> Bool {
         guard let id = focus.app.bundleIdentifier, focus.isComposer, let field = focus.caret?.field else { return false }
-        if focus.isCodexComposer || basicTargets.contains(where:{ destinations[$0].appID == id }) { return true }
+        if focus.isCodexComposer || (id == LiveFocus.teliorAgent && focus.sessionField(field)) ||
+            basicTargets.contains(where:{ destinations[$0].appID == id }) { return true }
         let buttons = Desktop.composerControls(field).map(\.1)
         if !buttons.isEmpty { return ComposerAction.choose(buttons) != nil }
         return Desktop.detectedKeys(field:field,app:focus.app).count == 1
@@ -459,11 +494,6 @@ extension Controller {
     func liveKey(_ key:ButtonCode) {
         if live.codexActive {
             if key == .back || key == .power { cancelRecognition(); return }
-            if setup.computerMode == .skydive, let step = key.windowStep,
-               remote.exclusive, lastSource == "实体" {
-                live.switchDuringTask(step)
-                return
-            }
             if key == .center, live.codexWaiting, live.navigationConsent.offered == nil, remote.exclusive, lastSource == "实体" {
                 live.codexAllowed = true; live.codexWaiting = false
             }
@@ -482,8 +512,10 @@ extension Controller {
             let now = ProcessInfo.processInfo.systemUptime
             guard now - live.lastBack > 0.45 else { return }
             live.lastBack = now
+            if handleSearchKey(key) {return}
             let cancelOnly:Bool
             if case .button = live.confirm { cancelOnly = true }
+            else if case .answer = live.confirm { cancelOnly = true }
             else { cancelOnly = live.arrowWindow != nil && Date() < live.arrowExpires }
             live.arrowWindow = nil; live.cancelPrompt()
             if cancelOnly { endLive("已取消"); return }
@@ -499,13 +531,14 @@ extension Controller {
             let now = ProcessInfo.processInfo.systemUptime
             guard now - live.lastCenter > 0.4 else { return }
             live.lastCenter = now
+            if handleSearchKey(key) {return}
             if live.confirm == nil, offerAnswers() { live.arrowWindow = nil; return }
             if live.confirm == nil, let focus = live.arrowWindow, Date() < live.arrowExpires {
                 live.arrowWindow = nil
                 if let active = LiveFocus.capture(), active.sameWindow(focus), active.isComposer { focusConversation(); return }
                 do {
                     _ = try focus.confirmCurrentOption()
-                    endLive("已确认当前选项")
+                    endLive("已操作当前选项，请核对窗口")
                 } catch { endLive(error.localizedDescription,error:true) }
                 return
             }
@@ -514,6 +547,7 @@ extension Controller {
             live.cancelPrompt()
             performLive {
                 switch action {
+                case .answer(let pending): return try pending.submit()
                 case .button(let current,let button):
                     return try await current.click(button)
                 case .resume(let pending):
@@ -522,6 +556,10 @@ extension Controller {
                     self.speechTiming += " · 已补齐 \(pending.fullText.count) 字"
                     if self.prepareCenterSend(edit.after,source:"已补齐全文") { return "" }
                     return "已补齐全文，未发送"
+                case .message(let saved,let draft):
+                    try draft.verify(saved)
+                    guard try saved.checkCaret().text == draft.body else {throw LiveFocus.changed}
+                    return try await self.submitComposer(saved)
                 case .send(let current):
                     return try await self.submitComposer(current)
                 }
@@ -529,61 +567,13 @@ extension Controller {
         case .left,.right: switchWindow(key)
         case .minus: switchAgent(-1)
         case .plus: switchAgent(1)
-        case .up,.down: moveAnswer(key)
+        case .up,.down: if !handleSearchKey(key) { moveAnswer(key) }
         case .home: live.hud.hide(); bringForward()
         case .menu: showRemotePicker()
         case .tv: break
         case .mic,.alternateMic:
             if !remote.ready { endLive("请先连接遥控器语音",error:true) }
         default: break
-        }
-    }
-}
-
-@MainActor final class VoiceHUD {
-    private var panel:NSPanel?
-    private var timeout:Task<Void,Never>?
-    func hide() { timeout?.cancel(); panel?.orderOut(nil) }
-    func show(_ text:String, icon:String, seconds:Int = 3) {
-        present(HStack(spacing:9) {
-            Image(systemName:icon).foregroundStyle(icon == "mic.fill" ? Color.red : .cyan)
-            Text(text).foregroundStyle(.white).lineLimit(1).truncationMode(.middle)
-        }.font(.system(size:15,weight:.medium)).padding(.horizontal,21).frame(height:44)
-            .background(Color(white:0.105).opacity(0.96),in:Capsule()),seconds:seconds)
-    }
-    func showApproval(_ text:String,keys:String,answer:@escaping @MainActor (Bool) -> Void) {
-        present(VStack(spacing:10) {
-            Text(text).foregroundStyle(.white).lineLimit(nil).fixedSize(horizontal:false,vertical:true)
-            HStack(spacing:12) {
-                Button("取消") { answer(false) }
-                Button("允许一次") { answer(true) }.buttonStyle(.borderedProminent)
-            }.controlSize(.large).environment(\.colorScheme,.dark)
-            if !keys.isEmpty { Text(keys).font(.callout).foregroundStyle(.cyan) }
-        }.font(.system(size:15,weight:.medium)).multilineTextAlignment(.center)
-          .frame(maxWidth:480).padding(16)
-          .background(Color(white:0.105).opacity(0.97),in:RoundedRectangle(cornerRadius:16)),seconds:20,interactive:true)
-    }
-    func present<V:View>(_ content:V,seconds:Int,interactive:Bool = false) {
-        hide()
-        guard let screen = NSScreen.main else { return }
-        let panel = self.panel ?? NSPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],
-                                         backing:.buffered,defer:false)
-        self.panel = panel
-        panel.isReleasedWhenClosed = false
-        panel.backgroundColor = .clear; panel.isOpaque = false; panel.hasShadow = true
-        panel.hidesOnDeactivate = false; panel.ignoresMouseEvents = !interactive
-        panel.becomesKeyOnlyIfNeeded = true
-        panel.level = .floating; panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle]
-        let view = NSHostingView(rootView:content)
-        panel.contentView = view
-        let f = screen.visibleFrame
-        let w = min(f.width - 32,view.fittingSize.width)
-        let h = min(f.height - 32,view.fittingSize.height)
-        panel.setFrame(NSRect(x:f.midX-w/2,y:f.maxY-h-18,width:w,height:h),display:true)
-        panel.orderFrontRegardless()
-        timeout = Task { [weak self] in
-            do { try await Task.sleep(for:.seconds(seconds)) } catch { return }
-            self?.panel?.orderOut(nil)
         }
     }
 }

@@ -12,7 +12,7 @@ struct SpeechSettings:View {
         ScrollView {
             VStack(alignment:.leading,spacing:15) {
                 HStack {
-                    Text("输入框听写").font(.headline)
+                    Text("语音识别").font(.headline)
                     Spacer()
                     Text("当前使用 " + c.modelLabel).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -78,7 +78,7 @@ struct SpeechSettings:View {
                 }.disabled(!DoubaoProtocol.validKey(credential.trimmed) || !c.speechBudget.available)
             }
             if !c.cloudMessage.isEmpty { Text(c.cloudMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            Text(c.nativeMic ? "仅输入框听写会把本次遥控器语音发给火山引擎。智能整理可能改写口述内容。" : "可在此保存 Key。Mac 当前输入仅在本机识别，豆包需要支持直连语音的遥控器。")
+            Text(c.nativeMic ? "语音控制下，遥控器听写和电脑口令均发送到火山引擎。只有输入框听写使用智能整理，电脑口令使用转写原文。" : "可在此保存 Key。Mac 当前输入仅在本机识别，豆包需要支持直连语音的遥控器。")
                 .font(.caption).foregroundStyle(.secondary)
             SpeechBudgetView(c:c)
             Picker("听写处理",selection:$c.setup.cloudStyle) {

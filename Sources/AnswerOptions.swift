@@ -7,7 +7,9 @@ import ApplicationServices
         let element:AXUIElement
         let label:String
         let radio:Bool
-        let selected:Bool
+        let focused:Bool
+        let checked:Bool
+        var selected:Bool { focused || checked }
     }
     let focus:LiveFocus
     let items:[Item]
@@ -67,9 +69,9 @@ import ApplicationServices
         let radio = kind == "AXRadioButton" || kind == "AXCheckBox"
         let name = label(e,depth:2)
         guard !name.isEmpty, radio || itemNumber(name) != nil else { return nil }
-        let selected = CFEqual(e,focused) || (Desktop.get(e,kAXSelectedAttribute) as? Bool) == true ||
+        let checked = (Desktop.get(e,kAXSelectedAttribute) as? Bool) == true ||
             (radio && (Desktop.get(e,kAXValueAttribute) as? Int) == 1)
-        return Item(element:e,label:name,radio:radio,selected:selected)
+        return Item(element:e,label:name,radio:radio,focused:CFEqual(e,focused),checked:checked)
     }
     static func find(in focus:LiveFocus) -> Self? {
         let root = AXUIElementCreateApplication(focus.app.processIdentifier)
@@ -109,7 +111,28 @@ import ApplicationServices
         }
         return nil
     }
-    func choose(_ index:Int) throws {
+    static func submitLabel(_ label:String) -> Bool {
+        ["提交答案","提交回答","确认答案","确认选择","送出答案","提交回应",
+         "submitanswer","submitanswers","submitresponse","confirmselection"].contains(WindowCommand.name(label))
+    }
+    // Only look beside the original answer list. A generic Send or Continue
+    // elsewhere in the window must never stand in for submitting this answer.
+    private func submitButton(_ index:Int) -> AXUIElement? {
+        guard focus.app.bundleIdentifier == ComposerSubmission.codex,
+              items.indices.contains(index), items[index].checked,
+              items.filter(\.checked).count == 1,
+              let list = Desktop.element(items[index].element,kAXParentAttribute),
+              let parent = Desktop.element(list,kAXParentAttribute), Self.role(parent) == "AXGroup" else { return nil }
+        let candidates = (Self.children(list) + Self.children(parent)).filter { e in
+            var pid:pid_t = 0
+            return Self.role(e) == kAXButtonRole && Self.submitLabel(Self.label(e,depth:1)) &&
+                AXUIElementGetPid(e,&pid) == .success && pid == focus.app.processIdentifier &&
+                Desktop.get(e,kAXEnabledAttribute) as? Bool == true &&
+                Desktop.get(e,"AXHidden") as? Bool != true
+        }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+    private func verified(_ index:Int) throws -> Self {
         try focus.checkWindow()
         guard items.indices.contains(index), let now = Self.find(in:focus),
               now.items.map(\.label) == items.map(\.label),
@@ -120,13 +143,64 @@ import ApplicationServices
               AXUIElementGetPid(item.element,&pid) == .success,
               pid == focus.app.processIdentifier else { throw Notice("请在原窗口手动确认此项") }
         try focus.checkWindow()
-        guard AXUIElementPerformAction(item.element,kAXPressAction as CFString) == .success else {
+        return now
+    }
+
+    struct Pending {
+        let answers:AnswerOptions
+        let index:Int
+        let button:AXUIElement
+        @MainActor func submit() throws -> String {
+            let fresh = try answers.verified(index)
+            guard fresh.submitButton(index) == button else { throw LiveFocus.changed }
+            try fresh.focus.checkWindow()
+            guard AXUIElementPerformAction(button,kAXPressAction as CFString) == .success else {
+                throw Notice("无法核实答案提交，请检查问题，未重试")
+            }
+            return "已按提交答案，请以问题面板为准"
+        }
+    }
+    func choose(_ index:Int) async throws -> (String,Pending?) {
+        let now = try verified(index)
+        let item = now.items[index]
+        let codex = focus.app.bundleIdentifier == ComposerSubmission.codex
+        // A physical press on a keyboard-focused numbered button should have
+        // the same meaning as Return. Never post Return to a free-text field.
+        if codex, item.focused, Self.role(item.element) == kAXButtonRole,
+           Self.valid(now.items.map(\.label),radio:false),
+           Desktop.element(AXUIElementCreateApplication(focus.app.processIdentifier),kAXFocusedUIElementAttribute) == item.element {
+            try Desktop.sendKey(36,app:focus.app)
+        } else if !(codex && item.checked && now.submitButton(index) != nil),
+                  AXUIElementPerformAction(item.element,kAXPressAction as CFString) != .success {
             throw Notice("该选项不支持直接确认，请用 TV 移动指针")
         }
+        let number = "第 " + String(index+1) + " 项"
+        guard codex else { return ("已操作" + number,nil) }
+        try await Task.sleep(for:.milliseconds(180))
+        try focus.checkWindow()
+        guard let fresh = Self.find(in:focus), fresh.items.map(\.label) == items.map(\.label),
+              fresh.items[index].element == item.element else { return ("已操作" + number + "，请以问题面板为准",nil) }
+        if let button = fresh.submitButton(index) {
+            return ("已选" + number,Pending(answers:fresh,index:index,button:button))
+        }
+        if fresh.items[index].checked { return ("已选" + number + "，未核实提交",nil) }
+        if fresh.items[index].focused, !item.focused, Self.role(item.element) == kAXButtonRole {
+            return ("已聚焦" + number + "，再按中键确认",nil)
+        }
+        throw Notice("问题仍在，未确认提交。没有重复操作")
     }
 }
 
 extension Controller {
+    func chooseAnswer(_ answers:AnswerOptions,index:Int) {
+        guard lastSource == "实体", remote.exclusive else { return }
+        performLive {
+            let (message,pending) = try await answers.choose(index)
+            guard let pending else { return message }
+            self.require(.answer(pending),message,sendHint:"中键提交答案，返回取消")
+            return ""
+        }
+    }
     /// Codex may preselect a numbered answer before any arrow key is pressed.
     /// Show the actual list first if focus is in free text or a default is ambiguous.
     func offerAnswers() -> Bool {
@@ -140,8 +214,7 @@ extension Controller {
         if selected.count == 1, let index = selected.first,
            let active = Desktop.element(root,kAXFocusedUIElementAttribute),
            CFEqual(active,answers.items[index].element) {
-            do { try answers.choose(index); endLive("已选择第 " + String(index+1) + " 项") }
-            catch { endLive(error.localizedDescription,error:true) }
+            chooseAnswer(answers,index:index)
         } else {
             presentPicker(RemotePicker(title:focus.name+"  ·  选择答案",names:answers.items.map(\.label),
                 items:answers.items.indices.map { .answer(answers,$0) },index:selected.first ?? 0))
@@ -163,12 +236,18 @@ extension Controller {
             endLive("请切到要操作的窗口",error:true); return
         }
         do {
-            if let answers = AnswerOptions.find(in:focus) {
+            let automatic = setup.localControls
+            let weChat = focus.app.bundleIdentifier == ComposerSubmission.bundle
+            if !(automatic && weChat), let answers = AnswerOptions.find(in:focus) {
                 try focus.checkWindow()
                 let first = AnswerOptions.firstIndex(key,count:answers.items.count,selected:answers.items.firstIndex(where:\.selected))
                 let picker = RemotePicker(title:focus.name+"  ·  选择答案",names:answers.items.map(\.label),
                     items:answers.items.indices.map { .answer(answers,$0) },index:first)
                 presentPicker(picker)
+                return
+            }
+            if automatic, try ListNavigation.route(in:focus) == .options {
+                showPageOptions(focus,key:key)
                 return
             }
             // Apps with custom controls often handle keyboard focus themselves.

@@ -1,60 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
 
-private struct KeyReader:NSViewRepresentable {
-    var receive:(Shortcut?)->Void
-    final class Input:NSView {
-        var capture:((Shortcut?)->Void)?
-        override var acceptsFirstResponder:Bool { true }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.window?.makeFirstResponder(self)
-            }
-        }
-        override func performKeyEquivalent(with event:NSEvent) -> Bool {
-            guard window?.firstResponder === self, event.type == .keyDown else { return false }
-            keyDown(with:event); return true
-        }
-        override func keyDown(with event:NSEvent) {
-            guard !event.isARepeat else { return }
-            if event.keyCode == 53 { capture?(nil); return }
-            let f = event.modifierFlags
-            let chord = Shortcut(key:event.keyCode,command:f.contains(.command),option:f.contains(.option),control:f.contains(.control),shift:f.contains(.shift))
-            guard chord.safe else { NSSound.beep(); return }
-            capture?(chord)
-        }
-    }
-    func makeNSView(context:Context) -> Input { let v = Input(); v.capture = receive; return v }
-    func updateNSView(_ view:Input,context:Context) { view.capture = receive }
-}
-
-private struct ChordEditor:View {
-    @Binding var value:Shortcut
-    @State private var recording = false
-    var body:some View {
-        HStack(spacing:8) {
-            Toggle("⌘",isOn:$value.command)
-            Toggle("⌥",isOn:$value.option)
-            Toggle("⌃",isOn:$value.control)
-            Toggle("⇧",isOn:$value.shift)
-            Picker("主键",selection:$value.key) {
-                ForEach(Shortcut.choices,id:\.0) { k in Text(k.1).tag(k.0) }
-            }.labelsHidden().frame(width:90)
-            Button(recording ? "按下组合键…" : "录入") { recording.toggle() }
-                .background {
-                    if recording {
-                        KeyReader { result in
-                            if let result { value = result }
-                            recording = false
-                        }
-                    }
-                }
-        }.toggleStyle(.button).controlSize(.small)
-    }
-}
-
 struct KeyEditor:View {
     @ObservedObject var c:Controller
     let target:KeyTarget
@@ -115,13 +61,8 @@ struct KeyEditor:View {
         }
     }
     private var shortcuts:some View {
-        VStack(spacing:18) {
-            Text(chord.title).font(.largeTitle.weight(.semibold)).monospaced()
-            ChordEditor(value:$chord)
-            Text("按 Esc 取消录入。回车发送请选「聚焦 / 确认 / 发送」，避免误提交。")
-                .font(.callout).foregroundStyle(.secondary)
-            Button("使用此快捷键") { apply(.shortcut(chord)) }.buttonStyle(.borderedProminent).tint(.yao)
-        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        ShortcutKeyboard(value:$chord,save:{apply(.shortcut(chord))})
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
     }
     private func stepType(_ i:Int?) -> some View {
         Menu {
@@ -155,7 +96,7 @@ struct KeyEditor:View {
                                 Button { steps.remove(at:i) } label:{ Image(systemName:"minus.circle") }.disabled(steps.count <= 1)
                             }
                             if case .shortcut = steps[i] {
-                                ChordEditor(value:Binding(get:{
+                                SequenceShortcut(value:Binding(get:{
                                     if steps.indices.contains(i),case .shortcut(let value) = steps[i] { return value }
                                     return Shortcut()
                                 },set:{ if steps.indices.contains(i) { steps[i] = .shortcut($0) } }))
@@ -190,7 +131,7 @@ struct KeyEditor:View {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-        }.padding(22).frame(width:496,height:486)
+        }.padding(22).frame(width:644,height:494)
         .onAppear {
             if case .shortcut(let current) = effective { chord = current; page = 1 }
             if case .sequence(let current) = effective {

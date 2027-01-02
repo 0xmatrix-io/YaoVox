@@ -1,0 +1,11 @@
+本机导航 · 开源致谢
+
+感谢 gklab 和 MacWork 的贡献者开放 macOS 辅助功能工具。遥声使用其中的窗口读取、控件操作和点击实现，并在本机完成口令解析、目标核对和遥控器交互。
+
+Upstream: https://github.com/gklab/MacWork
+Revision: 3e381e7a7fd7a8916f7428e0697129f7f579588d
+License: Apache-2.0 (MacWork-Apache-2.0.txt)
+
+YaoVox compiles AX.swift together with selected portions of RPC.swift and
+System.swift, using its own Swift bridge. The upstream server and agent
+are not part of this component.

@@ -5,6 +5,8 @@ struct RemoteHome: View {
     @ObservedObject var remote:Remote
     @State private var pin = false
     @State private var showOriginal = false
+    @State private var revision:CaptionRevision?
+    @Environment(\.colorScheme) private var scheme
     private var viewOriginal:Bool { showOriginal && !c.originalSpeech.isEmpty }
     private var result:String { viewOriginal ? c.originalSpeech : c.liveResult }
     private let all:[ButtonCode] = [.power,.mic,.up,.down,.left,.right,.center,.back,.home,.menu,.plus,.minus,.tv]
@@ -87,12 +89,15 @@ struct RemoteHome: View {
                 .onChange(of:remote.exclusive) { _, connected in
                     if !connected { c.cancelRecognition(); c.live.stop(); c.resetStage() }
                 }
+                .onChange(of:c.backgroundComputerMode,initial:true) { _,_ in c.syncComputerPreparation() }
                 .onChange(of:remote.audioState) { previous, current in
                     guard c.liveMode, c.recording == "遥控器" else { return }
-                    if current == "等待蓝牙音频恢复" {
+                    if current == "等待遥控器持续开麦" {
+                        c.live.hud.show("正在请求遥控器持续收音…",icon:"mic",seconds:3)
+                    } else if current == "等待蓝牙音频恢复" {
                         c.live.hud.show("蓝牙音频暂停，等待恢复…",icon:"exclamationmark.circle",seconds:5)
-                    } else if previous == "等待蓝牙音频恢复" && current == "正在收音" {
-                        c.live.hud.show("已恢复收音",icon:"mic.fill",seconds:VoiceSession.maxSeconds)
+                    } else if ["等待蓝牙音频恢复","等待遥控器持续开麦"].contains(previous) && current == "正在收音" {
+                        c.showStreaming()
                     }
                 }
                 .onChange(of:c.basic) { _,_ in resize() }
@@ -292,18 +297,22 @@ extension RemoteHome {
                     Image(systemName:"power").foregroundStyle(.blue).frame(width:21)
                     Text(c.labelForAction(.power)).fontWeight(.medium)
                     Spacer()
-                    Text(c.setup.navigationTitle).foregroundStyle(.secondary)
+                    Text(c.setup.navigationTitle + (c.setup.mcpEnabled == true ? " · MCP" : "")).foregroundStyle(.secondary)
                     Button("电脑操作…") { c.configure(computer:true) }.disabled(c.locked)
                 }
             }
             Divider()
             HStack {
-                Text(viewOriginal ? "识别原话" : c.originalSpeech.isEmpty ? "听写结果" : "整理稿").font(.headline)
+                Text(revision != nil ? "整理改动" : viewOriginal ? "识别原话" : c.originalSpeech.isEmpty ? "听写结果" : "整理稿").font(.headline)
                 Spacer()
                 if !c.originalSpeech.isEmpty {
-                    Button(viewOriginal ? "看整理" : "看原话") { showOriginal.toggle() }
+                    Button(revision == nil ? "看改动" : "看整理") {
+                        showOriginal = false
+                        revision = revision == nil ? CaptionRevision(original:c.originalSpeech,final:c.liveResult) : nil
+                    }
+                    Button(viewOriginal ? "看整理" : "看原话") { revision = nil; showOriginal.toggle() }
                 }
-                Button("复制") { c.writeClipboard(result) }.disabled(c.liveResult.isEmpty)
+                Button(revision == nil ? "复制" : "复制整理稿") { c.writeClipboard(result) }.disabled(c.liveResult.isEmpty)
                 Button("清除") {
                     c.liveResult = ""; c.originalSpeech = ""; c.recentSpeech = ""; c.speechTiming = ""
                     c.live.stop(); c.status = "已清除识别结果"
@@ -311,11 +320,20 @@ extension RemoteHome {
             }.disabled(c.locked)
             if c.recording == "遥控器" { ProgressView(value:c.peak) }
             ScrollView {
-                Text(!c.recording.isEmpty ? (c.recording == "Mac" ? c.status : remote.audioState) : c.busy ? c.status : c.liveResult.isEmpty ? "等待遥控器语音…" : result)
+                Group {
+                    if let revision, c.recording.isEmpty, !c.busy {
+                        Text(revision.marked(dark:scheme == .dark))
+                            .lineSpacing(5).accessibilityLabel(Text(verbatim:revision.final))
+                    } else {
+                        Text(!c.recording.isEmpty ? (c.recording == "Mac" ? c.status : remote.audioState) : c.busy ? c.status : c.liveResult.isEmpty ? "等待遥控器语音…" : result)
+                    }
+                }
                     .font(.system(size:16)).frame(maxWidth:.infinity,alignment:.leading).padding(12)
             }.frame(minHeight:54,maxHeight:.infinity)
                 .background(.quaternary.opacity(0.42),in:RoundedRectangle(cornerRadius:10))
-            .onChange(of:c.recording) { _,current in if !current.isEmpty { showOriginal = false } }
+            .onChange(of:c.recording) { _,current in if !current.isEmpty { showOriginal = false; revision = nil } }
+            .onChange(of:c.liveResult) { revision = nil }
+            .onChange(of:c.originalSpeech) { revision = nil }
             if !c.speechTiming.isEmpty {
                 Text(c.speechTiming).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }

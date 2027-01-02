@@ -6,7 +6,7 @@ import ApplicationServices
     let app:NSRunningApplication
     let window:AXUIElement
     let root:AXUIElement
-    static let lost = Notice("目标窗口已关闭或无法核实，已停止 OpenSkydive")
+    static let lost = Notice("目标窗口已关闭或无法核实，已停止本机操作")
 
     /// A named app may already be behind another window. Keep it there
     /// until the task finishes. An implicit target is always the mic-down window.
@@ -56,16 +56,8 @@ import ApplicationServices
         if let field = LiveFocus.focusedField(root),
            let owner = Desktop.element(field,kAXWindowAttribute), CFEqual(owner,window),
            (Desktop.get(field,kAXSubroleAttribute) as? String)?.lowercased().contains("secure") == true {
-            throw Notice("密码输入框中不使用 OpenSkydive")
+            throw Notice("密码输入框中不执行本机操作")
         }
     }
-    func descriptor() throws -> SkyWindow {
-        try validate()
-        guard let id = app.bundleIdentifier,
-              let scope = SkyWindow.bind(bundle:id,pid:app.processIdentifier,launch:app.launchDate,
-                                          window:window,windows:SkyWindow.windows(root)) else {
-            throw Notice("无法区分目标窗口，请移开重叠窗口后重试")
-        }
-        return scope
-    }
+
 }

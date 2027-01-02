@@ -52,7 +52,7 @@ enum KeyStep:Codable,Equatable {
 }
 
 extension Shortcut {
-    var safe:Bool { Self.choices.contains(where:{ $0.0 == key }) && key != 36 }
+    var safe:Bool { Self.choices.contains(where:{ $0.0 == key }) && (key != 36 || !flags.isEmpty) }
 }
 extension KeyAssignment {
     var summary:String {
@@ -82,6 +82,36 @@ struct KeyMap:Equatable {
 }
 
 extension RemoteProfile {
+    // Materialize editable overrides for installed applications only. The
+    // generic map stays fast in apps that don't need a double-tap delay.
+    static let navigationApps = ["com.openai.codex","com.apple.MobileSMS","com.apple.Safari",
+                                 "com.google.Chrome","com.tinyspeck.slackmacgap"]
+    static func adjacentShortcut(_ id:String,key:ButtonCode) -> Shortcut? {
+        guard key == .up || key == .down else { return nil }
+        let previous = key == .up
+        switch id {
+        case "com.openai.codex","com.apple.MobileSMS","com.apple.Safari":
+            return Shortcut(key:48,control:true,shift:previous)
+        case "com.google.Chrome":
+            return Shortcut(key:previous ? 123 : 124,command:true,option:true)
+        case "com.tinyspeck.slackmacgap":
+            return Shortcut(key:previous ? 126 : 125,option:true)
+        default: return nil
+        }
+    }
+    mutating func suggestNavigation(_ apps:[KeyApp]) {
+        for app in apps {
+            for key in [ButtonCode.up,.down] {
+                let slot = key.slot
+                guard let shortcut = Self.adjacentShortcut(app.id,key:key),
+                      mapping(slot:slot,key:key,app:app.id).tap == .action(key),
+                      binding(slot,.double,app:app.id) == nil, binding(slot,.double,app:nil) == nil else { continue }
+                if keyLayers.apps[app.id] == nil { keyLayers.apps[app.id] = AppBindings(app:app) }
+                setBinding(.shortcut(shortcut),slot:slot,trigger:.double,app:app.id)
+            }
+        }
+    }
+
     mutating func suggestHolds(app:String?) {
         let defaults:[(ButtonCode,KeyAssignment)] = [(.center,.sequence([.focus])),(.up,.repeatArrow(.up)),(.down,.repeatArrow(.down)),(.plus,.sound(.louder)),(.minus,.sound(.softer))]
         for (key,action) in defaults {

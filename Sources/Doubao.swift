@@ -80,6 +80,7 @@ enum DoubaoProtocol {
         let type:String
         let item_id:String?
         let transcript:String?
+        let partial_transcript:String?
         let source_item_ids:[String]?
         let text:String?
         let error:Failure?
@@ -109,17 +110,33 @@ enum DoubaoProtocol {
         private var order:[String] = []
         private var final:[String:String] = [:]
         private var edits:[String:String] = [:]
+        private var partial:[String:String] = [:]
+        private var partialOrder:[String] = []
+        var preview:String {
+            let ids = order + partialOrder.filter{!order.contains($0)}
+            return ids.compactMap { id in
+                if mode == .smart, !uncertain, final[id] != nil, let edit = edits[id],
+                   !edit.trimmed.isEmpty { return edit }
+                return final[id] ?? partial[id]
+            }.joined().trimmed
+        }
         private var uncertain = false
         // Committed items define audio order. Partial transcripts are full revisions,
         // never append them or treat a disconnected socket as a final result.
         mutating func read(_ event:Event) throws -> Output? {
             switch event.type {
+            case "conversation.item.input_audio_transcription.partial":
+                guard let id = event.item_id,!id.isEmpty, final[id] == nil,
+                      let text = event.partial_transcript else {break}
+                if partial[id] == nil {partialOrder.append(id)}
+                partial[id] = text
             case "input_audio_buffer.committed","conversation.item.input_audio_transcription.completed":
                 guard let id = event.item_id,!id.isEmpty else { throw Notice("豆包缺少语音段编号") }
                 if !order.contains(id) { order.append(id) }
                 if event.type.hasSuffix(".completed") {
                     guard let text = event.transcript else { throw Notice("豆包缺少最终文字") }
                     final[id] = text
+                    partial[id] = nil
                 }
             case "conversation.transcript_edit.completed":
                 // Manual turn detection returns one complete edit per committed
@@ -151,7 +168,8 @@ final class DoubaoStream:Sendable {
     private let channel:any DoubaoChannel
     let mode:DoubaoProtocol.Mode
 
-    init(channel:any DoubaoChannel,mode:DoubaoProtocol.Mode = .transcribe) {
+    typealias Preview = @MainActor @Sendable (String) -> Void
+    init(channel:any DoubaoChannel,mode:DoubaoProtocol.Mode = .transcribe,preview:Preview? = nil) {
         self.channel = channel
         self.mode = mode
         let pipe = AsyncStream<[Int16]>.makeStream()
@@ -160,7 +178,7 @@ final class DoubaoStream:Sendable {
             defer { channel.stop(); pipe.continuation.finish() }
             do {
                 return try await withTaskCancellationHandler {
-                    try await Self.exchange(channel,pipe.stream,mode:mode)
+                    try await Self.exchange(channel,pipe.stream,mode:mode,preview:preview)
                 } onCancel: { channel.stop() }
             } catch {
                 try Task.checkCancellation()
@@ -239,7 +257,7 @@ final class DoubaoStream:Sendable {
         }
     }
 
-    private static func exchange(_ channel:any DoubaoChannel,_ stream:AsyncStream<[Int16]>,mode:DoubaoProtocol.Mode) async throws -> DoubaoProtocol.Output {
+    private static func exchange(_ channel:any DoubaoChannel,_ stream:AsyncStream<[Int16]>,mode:DoubaoProtocol.Mode,preview:Preview?) async throws -> DoubaoProtocol.Output {
         try await open(channel,mode:mode)
         return try await withThrowingTaskGroup(of:DoubaoProtocol.Output?.self) { group in
             group.addTask {
@@ -265,10 +283,16 @@ final class DoubaoStream:Sendable {
             }
             group.addTask {
                 var results = DoubaoProtocol.Results(mode:mode)
+                var last = ""
                 while true {
                     try Task.checkCancellation()
                     let event = try DoubaoProtocol.Event.parse(await channel.receive())
                     if let final = try results.read(event) { return final }
+                    if let preview, event.type.hasPrefix("conversation.item.input_audio_transcription.") ||
+                        event.type == "conversation.transcript_edit.completed" {
+                        let text = results.preview
+                        if last != text { last = text; await preview(text) }
+                    }
                 }
             }
             do {

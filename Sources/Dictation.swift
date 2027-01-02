@@ -5,6 +5,7 @@ enum DictationRoute {
     static func smart(original:String,edited:String) -> MacAction? {
         guard case .type(let raw) = classify(original,editing:true,polish:false),
               raw == original, !original.trimmed.isEmpty else { return nil }
+        if let corrected = SpokenRevision.apply(original) {return .type(corrected)}
         guard !edited.trimmed.isEmpty else { return .invalid("整理结果为空，未写入。原稿已保留") }
         return .type(edited)
     }

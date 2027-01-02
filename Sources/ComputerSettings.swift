@@ -3,14 +3,13 @@ import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 enum ComputerMode:String,CaseIterable {
-    case local, codex, display, skydive
-    var flexible:Bool { self == .display || self == .skydive }
+    case local, codex, display
+    var flexible:Bool { self == .display }
     var title:String {
         switch self {
-        case .local: "本机口令"
+        case .local: "仅本机"
         case .codex: "Codex · 当前窗口"
         case .display: "Codex · 当前屏幕"
-        case .skydive: "OpenSkydive"
         }
     }
 }
@@ -30,43 +29,121 @@ struct ComputerSettings:View {
         connection = "正在检测登录和插件…"
         probe = Task {
             defer { checking = false }
-            do { connection = try await CodexComputer(screen:mode.flexible,sky:mode == .skydive).run() }
+            do { connection = try await CodexComputer(screen:mode.flexible).run() }
             catch { if !Task.isCancelled { connection = error.localizedDescription } }
         }
     }
 
+    private enum Choice:CaseIterable {
+        case tools, model, fallback, local, automatic, window, screen
+        var title:String {
+            switch self {
+            case .automatic: "自动 · 可用 Codex"
+            case .tools: "模型直接操作"
+            case .model: "模型优先"
+            case .fallback: "本机优先 · 模型"
+            case .local: "仅本机"
+            case .window: "Codex · 当前窗口"
+            case .screen: "Codex · 当前屏幕"
+            }
+        }
+    }
+    private var choice:Binding<Choice> {
+        Binding(get:{
+            switch mode {
+            case .display: c.setup.localFirst ? .automatic : .screen
+            case .local: c.setup.modelPolicy == .tools ? .tools : c.setup.modelPolicy == .first ? .model : c.setup.usesModel ? .fallback : .local
+            case .codex: .window
+            }
+        },set:{ new in
+            probe?.cancel()
+            connection = ""
+            c.setup.modelPolicy = new == .tools ? .tools : new == .model ? .first : new == .fallback ? .fallback : .off
+            switch new {
+            case .automatic,.screen:
+                c.setup.localFirst = new == .automatic
+                c.setup.computerMode = .display
+            case .window: c.setup.computerMode = .codex
+            case .local,.model,.fallback,.tools: c.setup.computerMode = .local
+            }
+            c.saveSetup()
+        })
+    }
+    private var explanation:String {
+        let local = c.setup.useMacWork ? "优先在本机找会话、选列表项和点按钮。" : "常用操作优先在本机完成。"
+        switch choice.wrappedValue {
+        case .tools: return "模型听取分段口令，直接调用本机工具。每步核对当前窗口，发消息前按中键确认。无需 Codex。"
+        case .model: return "明确的系统页面和界面操作在本机直达。其余口令由模型结合应用名理解，本机核对后执行。"
+        case .fallback: return "本机无法解析时，才向模型服务发送口令文字和应用名。未找到目标或重名时停止。"
+        case .automatic: return local + "复杂任务交给 Codex，发送整屏截图前会询问。"
+        case .local: return c.setup.useMacWork ? "说出应用和目标，或直接说当前窗口里的选项。本机核对后执行，不调用 Codex。" : "电脑操作只在本机执行。"
+        case .window: return "让 Codex 查看当前窗口并点击一个按钮。"
+        case .screen: return "让 Codex 跨应用操作，发送整屏截图前会询问。"
+        }
+    }
     var body:some View {
-        VStack(alignment:.leading,spacing:11) {
+        VStack(alignment:.leading,spacing:14) {
             HStack {
                 Label("电脑操作",systemImage:"desktopcomputer").font(.title2.bold())
                 Spacer()
-                if mode != .local && c.setup.navigationPolicy == .custom {
-                    Button {
-                        managing.toggle()
-                    } label:{
-                        Label(managing ? "返回说明" : "管理应用（\(c.setup.allowedApps.count)）…",systemImage:managing ? "chevron.left" : "hand.raised")
-                    }
+                if managing {
+                    Button("返回") { managing = false }
+                } else {
+                    Picker("执行方式",selection:choice) {
+                        ForEach(Choice.allCases.filter { MacWorkContact.available || ![.tools,.model,.fallback].contains($0) },id:\.self) { option in Text(option.title).tag(option) }
+                    }.fixedSize().disabled(checking)
                 }
             }
-            Picker("操作方式",selection:$c.setup.computerMode) {
-                ForEach(ComputerMode.allCases.filter { $0 != .skydive || CodexComputer.skyInstalled || mode == .skydive },id:\.self) { mode in Text(mode.title).tag(mode) }
-            }.labelsHidden().pickerStyle(.segmented)
-            if mode != .local {
-                HStack(spacing:14) {
-                    Label("全局授权",systemImage:"hand.raised").font(.headline)
-                    Picker("全局授权",selection:$c.setup.navigationPolicy) {
-                        ForEach(NavigationPolicy.allCases,id:\.self) { policy in Text(policy.title).tag(policy) }
-                    }.labelsHidden().pickerStyle(.segmented).frame(width:270)
-                    Spacer()
-                    if mode.flexible {
-                        Toggle("本机优先",isOn:$c.setup.localFirst).toggleStyle(.switch).controlSize(.small)
-                    }
-                }
-            }
-            if managing && mode != .local && c.setup.navigationPolicy == .custom {
+            if managing && c.setup.navigationPolicy == .custom {
                 ApplicationPermissions(c:c)
             } else {
-                overview
+                ScrollView {
+                    VStack(alignment:.leading,spacing:16) {
+                        Text(explanation).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        AgentAccessSettings(c:c)
+                        Divider()
+                        if c.setup.usesModel {
+                            CommandServiceSettings(c:c)
+                        }
+                        Divider()
+                        VStack(alignment:.leading,spacing:10) {
+                            Text("按一下\(c.labelForAction(.power))，再按住\(c.labelForAction(.mic))说话。").font(.headline)
+                            if c.nativeMic && !c.remote.holdOnly {
+                                Text("双击语音键连续说，再按一次结束。返回键取消。").foregroundStyle(.secondary)
+                            }
+                            if c.setup.useMacWork {
+                                Label("微信，小王",systemImage:"person.crop.circle")
+                                Label("侧边栏那个项目计划",systemImage:"sidebar.left")
+                                Label("光标放到搜索框",systemImage:"magnifyingglass")
+                            } else {
+                                Label("点击搜索按钮",systemImage:"magnifyingglass")
+                            }
+                            Text(c.chosen == .doubao ? "单独按住语音键可以听写。听写和电脑口令均使用豆包。" :
+                                 "单独按住语音键可以听写。").font(.callout).foregroundStyle(.secondary)
+                        }
+                        if mode != .local || c.setup.useMacWork {
+                            Divider()
+                            HStack {
+                                Text("应用访问").font(.headline)
+                                Spacer()
+                                if c.setup.navigationPolicy == .custom {
+                                    Button("管理应用…") { managing = true }
+                                }
+                                Picker("应用访问",selection:$c.setup.navigationPolicy) {
+                                    ForEach(NavigationPolicy.allCases,id:\.self) { policy in Text(policy.title).tag(policy) }
+                                }.labelsHidden().fixedSize()
+                            }
+                            Text(accessHint).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if mode != .local {
+                            Divider()
+                            DisclosureGroup("高级设置") {
+                                VStack(alignment:.leading,spacing:14) { advanced }
+                                    .frame(maxWidth:.infinity,alignment:.leading).padding(.top,12)
+                            }
+                        }
+                    }.padding(.vertical,4).padding(.trailing,6).frame(maxWidth:.infinity,alignment:.leading)
+                }
             }
         }.padding(22).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         .onAppear { if mode == .display { captureReady = CGPreflightScreenCaptureAccess() } }
@@ -86,27 +163,26 @@ struct ComputerSettings:View {
     }
     private var accessHint:String {
         switch c.setup.navigationPolicy {
-        case .always: "原生和 OpenSkydive 共用。普通应用的查看、点击和滚动默认允许，整屏上传和插件要求的单次访问仍会询问。"
-        case .ask: "原生和 OpenSkydive 共用。每次操作时在浮窗选择「允许一次」或「取消」。"
-        case .custom: "原生和 OpenSkydive 共用一份应用列表。未列出的应用会在操作时询问。"
+        case .always: mode == .local ? "允许在普通应用中查找和选择项目。密码框和终端除外。" : "普通应用的查看、点击和滚动默认允许，整屏上传和插件要求的单次访问仍会询问。"
+        case .ask: "每次操作时在浮窗选择「允许一次」或「取消」。"
+        case .custom: "未列出的应用会在操作时询问。"
         }
     }
-    @ViewBuilder private var overview:some View {
-            if mode == .local {
-                Text("在 Mac 上查找有名称的按钮和链接，不截图，不使用 Codex 额度。")
-                Text("可以说「点击搜索」「显示按钮」「下一页」或「打开下载文件夹」。").foregroundStyle(.secondary)
-            } else {
-                Text(accessHint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                Divider()
-                Text(mode == .skydive ? "OpenSkydive + Codex · 实验性" : "Codex 原生 Computer Use").font(.headline)
-                Text(c.setup.prefersLocal ?
-                     "直接打开应用、已支持的设置页或点击唯一的常用导航按钮。其余请求交给 Codex。" +
-                     (mode == .skydive ? "OpenSkydive 只读目标窗口控件和文字，可在后台操作，完成后置前。" : "原生插件可跨应用操作。发送整屏截图前会询问。") :
-                     mode == .skydive ? "可切到其他窗口。OpenSkydive 在后台读取目标窗口的控件和文字交给 Codex，按名称点击，完成后将原窗口置前。不传截图，不使用键盘。" : mode == .display ?
-                     "默认直接操作目标应用，完成后将窗口带到前台。说「看看屏幕」时会提示发送整屏截图，可能包含消息和通知。" :
-                     "会把本次口令交给 Codex。原生插件可读取目标应用的界面和截图，按要求操作当前窗口。请避开敏感内容。")
-                    .fixedSize(horizontal:false,vertical:true)
-                if mode == .display {
+    @ViewBuilder private var advanced:some View {
+            if mode == .display {
+                    if DiveSkyNavigation.available && c.setup.prefersLocal {
+                        HStack(spacing:18) {
+                            Toggle("DiveSky 连续导航",isOn:$c.setup.useDiveSky)
+                                .help("在同一窗口说「向下两次，再向右，最后点击预览」。说「本机连按」开头，未匹配也不交给 Codex。")
+                            #if canImport(DiveSkyVision)
+                            Toggle("DiveSky 本机看屏",isOn:$c.setup.useVision)
+                                .disabled(!LocalVision.installed && !c.setup.useVision)
+                                .help("Qwen3-VL 2B 只看当前窗口。用「本机看屏」开头，或说「找价格最低的商品并预览」。失败时不转给 Codex。")
+                            Text(LocalVision.installed ? "Qwen3-VL 2B · 当前窗口" : "需安装本机视觉组件")
+                                .foregroundStyle(.secondary).font(.callout)
+                            #endif
+                        }.toggleStyle(.switch).controlSize(.small)
+                    }
                     HStack {
                         Label(captureReady ? "屏幕录制权限已开启" : "授权后可补充整屏截图",systemImage:"rectangle.dashed")
                         Spacer()
@@ -120,24 +196,19 @@ struct ComputerSettings:View {
                 }
                 HStack {
                     if checking { ProgressView().controlSize(.small) }
-                    Text(connection.isEmpty ? (mode == .skydive ? "需要 Codex CLI 和内置 OpenSkydive" : "需要 Codex CLI 和桌面版 Computer Use 插件") : connection)
+                    Text(connection.isEmpty ? "需要 Codex CLI 和桌面版 Computer Use 插件" : connection)
                         .lineLimit(2)
                     Spacer()
                     Button("检测连接") { test() }.disabled(checking)
                 }
-                Text("本机执行不使用 Codex 额度。检测连接不会发起模型任务。").font(.callout).foregroundStyle(.secondary)
-            }
-            Divider()
-            Text("如何使用").font(.headline)
-            let example = mode.flexible ? "打开系统设置，找到蓝牙" : "点击右上角的搜索按钮"
-            let power = c.labelForAction(.power)
-            let mic = c.labelForAction(.mic)
-            let instructions = "按一下\(power)，20 秒内按住\(mic)说「\(example)」，然后松开。"
-            Text(instructions)
-            if mode == .local {
-                Text("单独按语音键仍然听写。普通听写不触发电脑操作。").foregroundStyle(.secondary)
-            }
-            Spacer(minLength:0)
+                HStack {
+                    if mode.flexible {
+                        Toggle("Codex 后台预热",isOn:$c.setup.prewarmCodex).toggleStyle(.switch).controlSize(.small)
+                            .help("遥控器就绪时预连接，空闲 5 分钟后释放。预热不读取屏幕、不提交口令。")
+                    }
+                    Text(mode.flexible ? "预热和检测只连接工具，不提交模型任务。" : "检测连接不会发起模型任务。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
     }
 }
 
@@ -193,7 +264,7 @@ private struct ApplicationPermissions:View {
                 Spacer()
                 Button("添加其他应用…") { addOther() }
             }
-            Text("开启后，原生和 OpenSkydive 均可按口令访问该应用。原生可读取应用截图，OpenSkydive 仅读取目标窗口的控件和文字。")
+            Text("开启后，原生 Computer Use 可按口令读取该应用的界面和截图，执行导航操作。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if !note.isEmpty { Text(note).foregroundStyle(.orange).font(.callout) }
             ScrollViewReader { proxy in

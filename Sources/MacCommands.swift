@@ -76,6 +76,19 @@ enum MacAction: Equatable {
         let results = choices.filter { $0.kind == .application && $0.name.normalized == key }
         return results.count == 1 ? results.first : nil
     }
+    /// Recover the spoken app spelling when the model expanded a localized
+    /// alias. Never accept an unrelated model-provided bundle identifier.
+    nonisolated static func spokenName(_ name:String,in words:String) -> String? {
+        let key = WindowCommand.name(name)
+        let phrase = WindowCommand.name(words)
+        guard !key.isEmpty else {return nil}
+        if (alias[key] ?? key) == "safari", phrase.contains("谷歌浏览器"),!phrase.contains("safari") {return nil}
+        if key == "mail",phrase.contains("gmail"),!phrase.replacingOccurrences(of:"gmail",with:"").contains("mail") {return nil}
+        if phrase.contains(key) {return name}
+        let canonical = alias[key] ?? key
+        return alias.keys.filter{alias[$0] == canonical && phrase.contains(WindowCommand.name($0))}
+            .max(by:{$0.count < $1.count})
+    }
     static func resolve(_ name:String, choices:[Destination]) throws -> Destination {
         if let direct = match(name,in:choices) { return direct }
         let key = alias[name.normalized] ?? name.normalized

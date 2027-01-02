@@ -117,6 +117,18 @@ struct KeymapView:View {
                 Text("试按预览").tag(true)
             }.labelsHidden().pickerStyle(.segmented).frame(width:170)
             Menu {
+                Button("补齐双击上下切会话或标签页") {
+                    let installed = RemoteProfile.navigationApps.compactMap { id -> KeyApp? in
+                        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:id),
+                              let app = KeyApp(url:url), app.id == id else { return nil }
+                        return app
+                    }
+                    c.setup.current.suggestNavigation(installed)
+                    if let first = installed.first(where:{ c.profile.keyLayers.apps[$0.id] != nil }) {
+                        pick(first)
+                        select(ButtonCode.up.slot,.double)
+                    }
+                }
                 Button("补齐常用长按动作") {
                     c.setup.current.suggestHolds(app:c.editingApp)
                 }

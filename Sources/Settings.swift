@@ -48,6 +48,7 @@ struct RemoteSettings:View {
         .onAppear { tab = c.settingsTab; refresh() }
         .onChange(of:c.setup.computerMode) { _,_ in c.saveSetup() }
         .onChange(of:c.setup.localFirst) { _,_ in c.saveSetup() }
+        .onChange(of:c.setup.prewarmCodex) { _,_ in c.saveSetup() }
         .onChange(of:c.setup.navigationPolicy) { _,_ in c.saveSetup() }
         .onChange(of:c.setup.current) { _,_ in c.saveSetup() }
         .onChange(of:c.setup.cloudStyle) { _,_ in c.saveSetup() }

@@ -90,6 +90,28 @@ struct Receiver {
 
 /// The keyboard and ATVV paths arrive independently. A stream can start before
 /// the HID down event. Only an explicit open request requires a host write.
+/// HID pulses and ATVV stream-end reports can arrive in either order.
+/// A first quick release keeps the same session alive for a second press.
+struct VoiceToggle {
+    enum Action { case hold, latch, stop }
+    private(set) var latched = false
+    private var first:TimeInterval?
+    static let interval:TimeInterval = 0.42
+    mutating func down(at now:TimeInterval,enabled:Bool) -> Action {
+        if latched {self = Self();return .stop}
+        guard enabled else {first = nil;return .hold}
+        if let first,(0.045...Self.interval).contains(now - first) {
+            latched = true;self.first = nil;return .latch
+        }
+        first = now
+        return .hold
+    }
+    func remaining(at now:TimeInterval) -> TimeInterval {
+        guard let first else {return 0}
+        return max(0,first + Self.interval - now)
+    }
+}
+
 struct VoiceSession {
     static let maxSeconds = 300
     static let gapTolerance:TimeInterval = 5
@@ -164,9 +186,9 @@ struct VoiceSession {
     }
     // A remote can finish a segment just before the matching key-up report.
     // Only join a new segment if the remote announces it while the key is still held.
-    mutating func remoteEnd(at time:TimeInterval) -> End? {
+    mutating func remoteEnd(at time:TimeInterval,continuous:Bool = false) -> End? {
         guard running else { return nil }
-        guard hidDown != nil, packets > 0 else { return .remote }
+        guard continuous || (hidDown != nil && packets > 0) else { return .remote }
         if remoteStopped == nil {
             remoteStopped = time
             sessionID = nil
@@ -177,21 +199,26 @@ struct VoiceSession {
     }
     // Some remotes stop a long audio stream before the physical key is released.
     // Allow one host open per sustained segment, never retry an unacknowledged open.
-    mutating func resumeIfHeld(at time:TimeInterval) -> [UInt8]? {
+    mutating func resumeIfHeld(at time:TimeInterval,continuous:Bool = false) -> [UInt8]? {
         guard let ended = remoteStopped, let start = hidDown, let began,
-              time - began < Double(Self.maxSeconds)-2, ended - start >= 2,
-              time - ended >= 0.4, time - ended < 1.5, resumes < 8, !requested,
+              time - began < Double(Self.maxSeconds)-2, continuous || ended - start >= 2,
+              time - ended >= (continuous ? 0 : 0.4), time - ended < 1.5, resumes < 8, !requested,
               resumes == 0 || ended - (segmentStart ?? ended) >= 5,
               let command = request(at:time) else { return nil }
         resumes += 1
         awaitingResume = true
         return command
     }
-    func stopReason(at time:TimeInterval) -> End? {
+    func extend(at time:TimeInterval,last:TimeInterval) -> [UInt8]? {
+        guard running,let sessionID,let lastPacket,remoteStopped == nil,
+              time - lastPacket < 1,time - last >= 6 else {return nil}
+        return [14,sessionID]
+    }
+    func stopReason(at time:TimeInterval,continuous:Bool = false) -> End? {
         guard let began else { return nil }
         if time - began >= Double(Self.maxSeconds) { return .limit }
         if let remoteStopped {
-            if hidDown == nil { return .released }
+            if hidDown == nil && !continuous { return .released }
             return time - remoteStopped >= (awaitingResume || requested ? 1.8 : 0.85) ? .remoteEarly : nil
         }
         if let lastPacket { return time - lastPacket >= Self.gapTolerance ? .gap : nil }

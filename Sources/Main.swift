@@ -8,6 +8,10 @@ import AppKit
     private var window:NSWindow!
     private var model:Controller!
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--mcp" {
+            MCPStdio.serve()
+            return
+        }
         let app = NSApplication.shared
         let delegate = YaoVoxApp()
         app.delegate = delegate
@@ -32,6 +36,7 @@ import AppKit
         }
         NSApp.mainMenu = menu
         model = Controller(saved:!preview)
+        if !preview && model.setup.mcpEnabled == true { model.setMCP(true) }
         model.bringForward = { [weak self] in self?.showPanel() }
         model.simpleStart()
         if args.contains("--compare") { model.changeMode(3) }

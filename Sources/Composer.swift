@@ -2,6 +2,28 @@ import AppKit
 import ApplicationServices
 
 extension LiveFocus {
+    static let teliorAgent = "app.telior.agent"
+    static func sessionHost(_ id:String?) -> Bool {
+        id == ComposerSubmission.codex || id == teliorAgent
+    }
+
+    static func sessionEditor(appID:String?,role:String,details:String,classes:[String]) -> Bool {
+        guard sessionHost(appID),role == "AXTextArea" || role == "AXTextField" else {return false}
+        if appID == teliorAgent {
+            return classes.contains("bbs-chat-tray__field") || details.contains("描述任务") ||
+                details.contains(" 排队，") || details.contains(" 插入，") || details.trimmed == "跟进"
+        }
+        return classes.contains("ProseMirror") || details.lowercased().contains("codex") ||
+            details.lowercased().contains("follow-up") || details.contains("后续问题") || details.contains("後續問題")
+    }
+    func sessionField(_ field:AXUIElement) -> Bool {
+        let role = Desktop.get(field,kAXRoleAttribute) as? String ?? ""
+        guard rank(field,role:role) != nil else {return false}
+        let details = [kAXPlaceholderValueAttribute,kAXDescriptionAttribute,kAXHelpAttribute]
+            .compactMap { Desktop.get(field,$0) as? String }.joined(separator:" ")
+        return Self.sessionEditor(appID:app.bundleIdentifier,role:role,details:details,
+                                  classes:Desktop.get(field,"AXDOMClassList") as? [String] ?? [])
+    }
     // Choose from text controls in the front window, without reading chat or document contents.
     static func inputRank(role:String,subrole:String,details:String,appID:String) -> Int? {
         guard allowed(role,subrole:subrole,details:details,appID:appID), role != "AXComboBox",
@@ -36,7 +58,7 @@ extension LiveFocus {
                               details:details,appID:app.bundleIdentifier ?? "")
     }
 
-    private func findInput() async throws -> AXUIElement? {
+    private func findInput(sessionOnly:Bool) async throws -> AXUIElement? {
         var stack = [window]
         var seen = Set<AXUIElement>()
         var fields:[(field:AXUIElement,score:Int)] = []
@@ -50,6 +72,7 @@ extension LiveFocus {
             if seen.count % 16 == 0 { await Task.yield(); try checkWindow() }
             let role = Desktop.get(node,kAXRoleAttribute) as? String ?? ""
             if role == "AXTextField" || role == "AXTextArea" {
+                if sessionOnly && !sessionField(node) {continue}
                 if let score = rank(node,role:role) { fields.append((node,score)) }
                 continue
             }
@@ -82,7 +105,7 @@ extension LiveFocus {
         return score >= 10 || (role == "AXTextArea" && classes.contains("ProseMirror"))
     }
 
-    func focusInput() async throws -> LiveFocus {
+    func focusInput(sessionOnly:Bool = false) async throws -> LiveFocus {
         try checkWindow()
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root,0.16)
@@ -93,16 +116,20 @@ extension LiveFocus {
         var delays = LiveSession.focusDelays.makeIterator()
         let web = Desktop.get(root,"AXManualAccessibility") != nil
         repeat {
+            try Task.checkCancellation()
+            if sessionOnly,let field = Self.focusedField(root),!sessionField(field) {throw Self.changed}
             if let field = Self.focusedField(root),
                rank(field,role:Desktop.get(field,kAXRoleAttribute) as? String ?? "") != nil,
                let current = Self.capture(), sameWindow(current), current.caret?.field == field { return current }
-            target = try await findInput()
+            target = try await findInput(sessionOnly:sessionOnly)
             guard target == nil, web, before == nil, let delay = delays.next() else { break }
             try await Task.sleep(for:.milliseconds(delay))
             try checkWindow()
             before = Desktop.element(root,kAXFocusedUIElementAttribute)
         } while true
         guard let target else { throw Notice("没有找到对话框，请点一下要输入的位置") }
+        try Task.checkCancellation()
+        if sessionOnly && !sessionField(target) {throw Self.changed}
         try checkWindow()
         guard before == Desktop.element(root,kAXFocusedUIElementAttribute),
               rank(target,role:Desktop.get(target,kAXRoleAttribute) as? String ?? "") != nil else { throw Self.changed }
