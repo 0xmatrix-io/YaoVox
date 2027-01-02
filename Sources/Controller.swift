@@ -116,7 +116,7 @@ import UniformTypeIdentifiers
     }
     var dictationEngine:SpeechEngine {
         if liveMode && recording == "遥控器" && nativeMic && cloudSelected { return chosen }
-        guard basic && (testOnly || (liveMode && !live.computerRecording && live.capture?.caret != nil)) else { return .apple }
+        guard basic && (testOnly || (liveMode && !live.computerRecording && (live.capture?.caret != nil || live.capture?.marked != nil))) else { return .apple }
         if chosen == .doubao && (!liveMode || recording != "遥控器" || !nativeMic) { return .sense }
         return chosen
     }
@@ -921,6 +921,23 @@ import UniformTypeIdentifiers
                             speechTiming += String(format:"（历时 %.1f 秒）",sessionLength)
                         }
                     }
+                }
+                if liveMode, !live.computerRecording,
+                   let request = DraftRevision.parse(words,selected:live.capture?.marked != nil) {
+                    recentSpeech = words; liveResult = words; originalSpeech = ""
+                    guard reason?.incomplete != true else {throw Notice("录音不完整，未改动草稿")}
+                    guard !live.switched,let focus = live.capture,live.origin == focus.app.processIdentifier
+                    else {throw LiveFocus.changed}
+                    live.forgetEdit()
+                    let (after,old) = try await focus.revise(request)
+                    guard stamp == generation else {return}
+                    busy = false
+                    let message = "已把「" + old + "」改成「" + request.replacement + "」"
+                    liveResult = request.replacement
+                    live.hud.showRevision(original:old,final:request.replacement)
+                    endLive(message)
+                    _ = prepareCenterSend(after,source:message)
+                    return
                 }
                 if let session, liveMode, !live.computerRecording {
                     recentSpeech = words; liveResult = words; originalSpeech = ""

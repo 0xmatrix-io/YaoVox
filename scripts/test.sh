@@ -16,7 +16,7 @@ fi
 suites=(Checks BudgetCheck)
 if [[ "${YAO_TEST_NATIVE_NAVIGATION:-0}" == 1 ]]; then
     [[ -n "${YAO_MACWORK_STAGE:-}" ]] || { print -u2 "Native navigation checks need YAO_MACWORK_STAGE"; exit 2; }
-    suites+=(NativeNavigationCheck)
+    suites+=(NativeNavigationCheck DraftRevisionCheck)
 fi
 if [[ "${YAO_TEST_MODEL:-0}" == 1 ]]; then suites+=(CommandServiceCheck); fi
 for suite in "${suites[@]}"; do

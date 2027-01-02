@@ -1648,8 +1648,30 @@ import Foundation
         precondition(dict.prepare("用语音讲段子，纠错时有些词会错用。") == "用语音讲段子，纠错时有些词会错用。")
         print("PASS: 16/21 and 16/34 cuts, exact tail only, emoji, personal vocabulary and homophones")
     }
+    @MainActor static func testDraftRevisions() throws {
+        let pin = NSRange(location:0,length:0)
+        let phrase = DraftRevision.parse("你把我前面这个选词改动改成选词改写。",selected:false)!
+        let result = try phrase.resolve(in:"🍎 试试选词改动。",selection:pin)
+        precondition(result.result == "🍎 试试选词改写。" && result.range.location == 5)
+        for words in ["把输入框里的周五改成周六。","把前面这个周六吧。把这段话输入框里的周六。"] {
+            let edit = DraftRevision.parse(words,selected:false)!
+            let target = try edit.resolve(in:"周五我们约个会议。",selection:pin)
+            precondition(target.result == "周六我们约个会议。")
+            precondition((try? edit.resolve(in:"周五或周五",selection:pin)) == nil)
+        }
+        let sel = DraftRevision.parse("改成周六",selected:true)!
+        let only = try sel.resolve(in:"周五和周五",selection:NSRange(location:3,length:2))
+        precondition(only.result == "周五和周六")
+        precondition((try? sel.resolve(in:"周五",selection:pin)) == nil)
+        for words in ["改成周六","听写，把前面这个周五改成周六","原样输入，把输入框里的周五改成周六",
+                      "周五开会。把前面这个周五改成周六","把前面这个周六吧。把前面这个周日吧。","把按钮改成蓝色"] {
+            precondition(DraftRevision.parse(words,selected:false) == nil)
+        }
+        print("PASS: draft scope, selected duplicate, weekday shorthand and literal dictation")
+    }
     @MainActor static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "app-server" { try computerFixture(); return }
+        try testDraftRevisions()
         if CommandLine.arguments.contains("--writing") {
             try checkExample()
             try testSpeechEditing()

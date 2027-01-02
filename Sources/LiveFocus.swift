@@ -7,6 +7,7 @@ import ApplicationServices
     let window:AXUIElement
     let caret:Caret?
     let field:AXUIElement?
+    var marked:Caret? = nil
     var editing:Bool { field != nil }
     var name:String { app.localizedName ?? "当前应用" }
     static let changed = Notice("窗口、光标或文字已变，已停止操作")
@@ -31,8 +32,9 @@ import ApplicationServices
         let field:AXUIElement
         let text:String
         let offset:Int
+        var length:Int = 0
         func same(_ other:Caret) -> Bool {
-            CFEqual(field,other.field) && text == other.text && offset == other.offset
+            CFEqual(field,other.field) && text == other.text && offset == other.offset && length == other.length
         }
     }
     struct Edit {
@@ -40,14 +42,17 @@ import ApplicationServices
         let after:LiveFocus
         let time:Date
     }
-    static func capture(readText:Bool = true) -> LiveFocus? {
+    static func capture(readText:Bool = true,includingSelection:Bool = false) -> LiveFocus? {
         guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               !app.isTerminated, app.activationPolicy == .regular else { return nil }
         let root = Desktop.accessibleRoot(for:app,timeout:0.18)
         guard let window = Desktop.element(root,kAXFocusedWindowAttribute) else { return nil }
         let field = readText ? focusedField(root) : nil
-        return LiveFocus(app:app,window:window,caret:field.flatMap { readCaret($0,app) },field:field)
+        let state = field.flatMap { readCaret($0,app,includingSelection:includingSelection) }
+        // Keep the existing no-selection invariant on every ordinary input path.
+        return LiveFocus(app:app,window:window,caret:state?.length == 0 ? state : nil,
+                         field:field,marked:state?.length == 0 ? nil : state)
     }
     static func safeApplication(_ bundle:String) -> Bool {
         let appID = bundle.lowercased()
@@ -68,7 +73,7 @@ import ApplicationServices
               let role = Desktop.get(parent,kAXRoleAttribute) as? String, roles.contains(role) else { return nil }
         return parent
     }
-    private static func readCaret(_ e:AXUIElement,_ app:NSRunningApplication) -> Caret? {
+    static func readCaret(_ e:AXUIElement,_ app:NSRunningApplication,includingSelection:Bool = false) -> Caret? {
         guard let role = Desktop.get(e,kAXRoleAttribute) as? String,
               (Desktop.get(e,"AXProtectedContent") as? Bool) != true,
               (Desktop.get(e,kAXEnabledAttribute) as? Bool) != false else { return nil }
@@ -85,13 +90,14 @@ import ApplicationServices
         var range = CFRange()
         if let r = Desktop.get(e,kAXSelectedTextRangeAttribute) {
             guard CFGetTypeID(r) == AXValueGetTypeID(), AXValueGetValue(r as! AXValue,.cfRange,&range),
-                  range.length == 0 else { return nil }
+                  includingSelection || range.length == 0 else { return nil }
             if range.location == kCFNotFound && text.isEmpty && count == 0 { range.location = 0 }
         } else {
             guard text.isEmpty, (Desktop.get(e,kAXFocusedAttribute) as? Bool) == true else { return nil }
         }
-        guard (0...text.utf16.count).contains(range.location) else { return nil }
-        return Caret(field:e,text:text,offset:range.location)
+        guard (0...text.utf16.count).contains(range.location),
+              (0...(text.utf16.count-range.location)).contains(range.length) else { return nil }
+        return Caret(field:e,text:text,offset:range.location,length:range.length)
     }
     func checkWindow() throws {
         guard Desktop.foreground(app), AXIsProcessTrusted(),
@@ -253,7 +259,7 @@ import ApplicationServices
         guard remaining(parts.joined(),at:current) == "" else { throw UnconfirmedInput() }
         return Edit(before:self,after:current,time:Date())
     }
-    private func sendLiteral(_ words:String) throws {
+    func sendLiteral(_ words:String,validate:(() throws -> Void)? = nil) throws {
         guard words.rangeOfCharacter(from:Self.unsafeKeys) == nil,
               CGEventSource.flagsState(.combinedSessionState).intersection([.maskCommand,.maskControl,.maskAlternate]).isEmpty,
               let d = CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:true),
@@ -265,7 +271,7 @@ import ApplicationServices
             d.keyboardSetUnicodeString(stringLength:p.count,unicodeString:p.baseAddress)
             u.keyboardSetUnicodeString(stringLength:p.count,unicodeString:p.baseAddress)
         }
-        _ = try checkCaret()
+        if let validate {try validate()} else {_ = try checkCaret()}
         d.postToPid(app.processIdentifier); u.postToPid(app.processIdentifier)
     }
     func sameWindow(_ other:LiveFocus) -> Bool {

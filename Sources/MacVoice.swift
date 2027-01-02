@@ -151,7 +151,7 @@ struct NavigationConsent {
     // editor is identified, never substitute another one for this recording.
     static let focusDelays = [60,100,170,270,350,450,450,320,360]
     func observeFocus(_ candidate:LiveFocus?) {
-        guard !switched, !computerRecording, capture?.caret == nil, let candidate else { return }
+        guard !switched, !computerRecording, capture?.caret == nil, capture?.marked == nil, let candidate else { return }
         guard candidate.app.processIdentifier == origin,
               capture?.sameWindow(candidate) != false else { switched = true; return }
         if let field = capture?.field {
@@ -258,7 +258,8 @@ extension Controller {
             return
         }
         live.hud.show(frontName.isEmpty ? "正在听，请说话" : frontName + "  ·  正在听",icon:"mic.fill",seconds:VoiceSession.maxSeconds+1)
-        live.capture = LiveFocus.capture()
+        live.capture = LiveFocus.capture(includingSelection:true)
+        if live.capture?.marked != nil {return}
         if setup.focusAgentSession == true,recording == "遥控器",let origin = live.capture,
            LiveFocus.sessionHost(origin.app.bundleIdentifier),
            origin.field == nil || origin.field.map(origin.sessionField) == true {
